@@ -25,6 +25,9 @@ case "$gate" in
   dependencies)
     go mod tidy -diff
     go mod verify
+    # The browser suite is its own module so chromedp never enters the
+    # framework's go.mod.
+    (cd e2e && go mod tidy -diff && go mod verify)
     ;;
   licenses)
     # go-licenses does not classify mathutil's BSD-3-Clause text, even though
@@ -32,19 +35,24 @@ case "$gate" in
     go mod download modernc.org/mathutil
     mathutil_dir="$(go list -m -f '{{.Dir}}' modernc.org/mathutil)"
     cmp scripts/licenses/mathutil.LICENSE "$mathutil_dir/LICENSE"
-    GOFLAGS="-tags=e2e" go run github.com/google/go-licenses@v1.6.0 \
+    go run github.com/google/go-licenses@v1.6.0 \
       check ./... \
       --ignore github.com/bon5co/godjango \
       --ignore modernc.org/mathutil \
       --allowed_licenses=MIT,Apache-2.0,BSD-2-Clause,BSD-3-Clause
+    (cd e2e && GOFLAGS="-tags=e2e" go run github.com/google/go-licenses@v1.6.0 \
+      check ./... \
+      --ignore github.com/bon5co/godjango \
+      --ignore modernc.org/mathutil \
+      --allowed_licenses=MIT,Apache-2.0,BSD-2-Clause,BSD-3-Clause)
     ;;
   build)
     go build ./...
-    go test -tags=e2e ./e2e -run '^$'
+    (cd e2e && go test -tags=e2e ./... -run '^$')
     ;;
   vet)
     go vet ./...
-    go vet -tags=e2e ./e2e
+    (cd e2e && go vet -tags=e2e ./...)
     ;;
   race)
     go test -race ./...
@@ -66,7 +74,8 @@ case "$gate" in
       echo "a headed WAYLAND_DISPLAY or DISPLAY is required for the e2e gate" >&2
       exit 2
     fi
-    go test -tags=e2e -count=1 -v ./e2e
+    cd e2e
+    go test -tags=e2e -count=1 -v ./...
     ;;
   *)
     echo "usage: scripts/ci.sh {format|dependencies|licenses|build|vet|race|generated|integration|sqlite-integration|e2e}" >&2

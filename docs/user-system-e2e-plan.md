@@ -54,9 +54,15 @@ Browser control uses pinned
 against the locally installed Chromium; headless mode is explicitly disabled.
 The environment must expose a usable `WAYLAND_DISPLAY` or `DISPLAY`.
 
+The suite is its own Go module (`e2e/go.mod`, replacing the framework with
+`../`), so chromedp is a requirement of the test module only and never appears
+in the framework's `go.mod` or in the module graph of projects that import
+GoDjangGo.
+
 Run locally:
 
 ```bash
+cd e2e
 GODJANGO_TEST_DATABASE_URL=postgres://... \
-  go test -tags=e2e -count=1 ./e2e
+  go test -tags=e2e -count=1 ./...
 ```
