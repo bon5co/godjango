@@ -24,10 +24,14 @@ runner alone passes `--no-sandbox` because its AppArmor policy blocks Chrome's
 user-namespace sandbox; the suite loads only its loopback generated app.
 
 All actions are pinned to full commit SHAs. Go module and build caches key from
-`go.sum`. Failure artifacts retain gate logs for 14 days; browser failures also
+`go.sum` and `e2e/go.sum`. Failure artifacts retain gate logs for 14 days; browser failures also
 retain every screenshot already written under `test-results/auth-e2e/`.
 
-The license gate scans normal and `e2e` dependency graphs with go-licenses
+The browser suite lives in its own module, `e2e/go.mod`, so chromedp stays out
+of the framework's `go.mod`. The dependency, build and vet gates check both
+modules.
+
+The license gate scans the framework module and the `e2e` module with go-licenses
 v1.6.0. First-party packages are excluded because this check governs
 third-party compatibility. Accepted third-party licenses are MIT, Apache-2.0,
 BSD-2-Clause, and BSD-3-Clause; embedded HTMX and Alpine notices remain in
