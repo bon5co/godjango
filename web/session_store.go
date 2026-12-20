@@ -14,27 +14,21 @@ type PersistentSessionStore interface {
 	DeleteSession(context.Context, string) error
 }
 
-// sessionTransactor is what the auth store offers beyond PersistentSessionStore:
-// run a function against a store bound to one transaction, opened READ COMMITTED
-// on PostgreSQL whatever default_transaction_isolation says (S3f).
-// *auth.BunStore implements it.
-type sessionTransactor interface {
-	RunInTx(context.Context, func(context.Context, *auth.BunStore) error) error
-}
-
 // SessionStore adapts GoDjangGo's auth session persistence to the mature SCS
 // session manager.
 //
-// Its writes (save and delete) run in a transaction when the persistent store
-// can open one (*auth.BunStore can), so that on PostgreSQL they run at READ
-// COMMITTED whatever the database's default_transaction_isolation is. Two
-// requests of one session race on the session row (two tabs, an htmx request
-// the page fires): at READ COMMITTED the later write waits and applies, while
-// at REPEATABLE READ or SERIALIZABLE it fails with 40001 and SCS answers 500 for
-// a request whose page rendered. A single statement cannot choose its
-// isolation, so it gets a transaction to do it in. Pass the pool-level store:
-// the transaction is opened on the database, not on a transaction the store
-// might already be bound to.
+// Every write (save and delete) goes through the PersistentSessionStore it was
+// given, always: a type that wraps *auth.BunStore to seal, audit or count the
+// session data has its own SaveSession and DeleteSession called. The isolation
+// of the write is the store's business, not this adapter's: *auth.BunStore runs
+// SaveSession, DeleteSession and DeleteExpiredSessions in a transaction opened
+// READ COMMITTED on PostgreSQL whatever the database's
+// default_transaction_isolation is. Two requests of one session race on the
+// session row (two tabs, an htmx request the page fires): at READ COMMITTED the
+// later write waits and applies, while at REPEATABLE READ or SERIALIZABLE it
+// fails with 40001 and SCS answers 500 for a request whose page rendered. A
+// PersistentSessionStore of an application's own that is not built on
+// *auth.BunStore chooses its isolation itself.
 type SessionStore struct {
 	store PersistentSessionStore
 	now   func() time.Time
@@ -60,21 +54,7 @@ func (store *SessionStore) Commit(token string, data []byte, expiry time.Time) e
 }
 
 func (store *SessionStore) DeleteCtx(ctx context.Context, token string) error {
-	return store.write(ctx, func(persistent PersistentSessionStore) error {
-		return persistent.DeleteSession(ctx, token)
-	})
-}
-
-// write runs one session write: in a transaction when the persistent store can
-// open one (see SessionStore), directly on the store otherwise.
-func (store *SessionStore) write(ctx context.Context, fn func(PersistentSessionStore) error) error {
-	transactor, ok := store.store.(sessionTransactor)
-	if !ok {
-		return fn(store.store)
-	}
-	return transactor.RunInTx(ctx, func(ctx context.Context, tx *auth.BunStore) error {
-		return fn(tx)
-	})
+	return store.store.DeleteSession(ctx, token)
 }
 
 func (store *SessionStore) FindCtx(ctx context.Context, token string) ([]byte, bool, error) {
@@ -105,7 +85,5 @@ func (store *SessionStore) CommitCtx(
 		Data:      append([]byte(nil), data...),
 		ExpiresAt: expiry.UTC(),
 	}
-	return store.write(ctx, func(persistent PersistentSessionStore) error {
-		return persistent.SaveSession(ctx, session)
-	})
+	return store.store.SaveSession(ctx, session)
 }

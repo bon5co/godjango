@@ -288,9 +288,19 @@ const slugSuffixDigits = 6
 // the candidates, such as acme-corp for base acme; the caller only looks
 // candidates up in the set. base comes from SlugFromName, so it holds nothing
 // that LIKE treats as a wildcard.
+//
+// Every predicate has to be one an index serves, or allocating a slug reads
+// every organization. On PostgreSQL that is slug LIKE 'prefix-%' on
+// orgs_organizations_slug_pattern_idx (text_pattern_ops). SQLite does not use
+// the UNIQUE index of slug for LIKE (its LIKE is case-insensitive, and that
+// index is BINARY), so there the same prefix is a range on that index: slug >=
+// 'prefix-' AND slug < 'prefix.', where '.' is the character after '-'. A
+// range needs no wildcard escaping and matches exactly the strings that begin
+// with 'prefix-' under BINARY comparison.
 func slugsOfBase(ctx context.Context, idb bun.IDB, base string) (map[string]struct{}, error) {
 	condition := "slug = ?"
 	args := []any{base}
+	rangeScan := idb.Dialect().Name() == dialect.SQLite
 	seen := map[string]bool{}
 	for digits := 1; digits <= slugSuffixDigits; digits++ {
 		prefix := slugCut(base, digits)
@@ -298,6 +308,11 @@ func slugsOfBase(ctx context.Context, idb bun.IDB, base string) (map[string]stru
 			continue
 		}
 		seen[prefix] = true
+		if rangeScan {
+			condition += " OR (slug >= ? AND slug < ?)"
+			args = append(args, prefix+"-", prefix+".")
+			continue
+		}
 		condition += " OR slug LIKE ?"
 		args = append(args, prefix+"-%")
 	}
