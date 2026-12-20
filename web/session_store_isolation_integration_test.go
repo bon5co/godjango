@@ -22,8 +22,9 @@ import (
 // statement fails with 40001 when it waited for a row that another request of the
 // same session committed first, and scs turns that into a 500 for a request
 // whose page had rendered. At READ COMMITTED the statement waits and applies.
-// SessionStore therefore writes inside auth.BunStore.RunInTx (READ COMMITTED on
-// PostgreSQL, S3f).
+// auth.BunStore therefore runs SaveSession and DeleteSession in a transaction
+// opened READ COMMITTED on PostgreSQL (S3f, R3-F1), and SessionStore writes
+// through the store it was given.
 //
 // The competing transaction is held open by hand, so no timing race is needed.
 

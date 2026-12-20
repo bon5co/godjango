@@ -82,7 +82,11 @@ On PostgreSQL `orgs_organizations` also has `orgs_organizations_slug_pattern_idx
 an index on `slug` with `text_pattern_ops`. The unique index on `slug` serves a
 prefix `LIKE` only in a database whose collation is `C`; this one serves the
 `slug = 'base' OR slug LIKE 'base-%'` lookup of slug allocation (S4a) whatever the
-collation, so allocating a slug never scans every organization.
+collation, so allocating a slug never scans every organization. SQLite has no
+such index and needs none: its `LIKE` does not use the unique index on `slug` (that
+index is binary, `LIKE` is case-insensitive there), so on SQLite the same lookup is
+written as `slug = 'base' OR (slug >= 'base-' AND slug < 'base.')`, a range the
+unique index serves. Allocation reads only the matching slugs on both databases.
 
 Deleting a user at the database level removes their personal organization and
 their memberships. The framework ships no user-deletion feature.
@@ -212,12 +216,16 @@ request is a 404; a demoted member's next request has the new role.
 
 Recording the last-used organization makes a page view write the session row, so
 two requests of one session (two tabs, an htmx request the page fires) can write
-it at the same time. `web.SessionStore` saves and deletes a session in a
-transaction opened `READ COMMITTED` on PostgreSQL (through
-`auth.BunStore.RunInTx`), whatever the database's
-`default_transaction_isolation` is: the later write waits for the earlier one and
-applies, where `REPEATABLE READ` or `SERIALIZABLE` would fail it with `40001` and
-answer 500 for a page that rendered.
+it at the same time. `web.SessionStore` writes through the
+`web.PersistentSessionStore` it was given, always, so a type that wraps
+`*auth.BunStore` to seal or audit the session data has its own `SaveSession` and
+`DeleteSession` called. `auth.BunStore` itself runs `SaveSession`, `DeleteSession`
+and `DeleteExpiredSessions` in a transaction opened `READ COMMITTED` on PostgreSQL,
+whatever the database's `default_transaction_isolation` is: the later write waits
+for the earlier one and applies, where `REPEATABLE READ` or `SERIALIZABLE` would
+fail it with `40001` and answer 500 for a page that rendered. (Inside a
+transaction the store is already bound to, by `RunInTx`, the write is a savepoint
+and takes that transaction's isolation. SQLite runs the single statement as it is.)
 
 ### Public API
 
@@ -268,11 +276,15 @@ row is committed (the personal-organization hook reads the taken slugs); under a
 nothing inside the transaction can retry. SQLite takes no options. This holds
 when `InsertUser` opens the transaction, which is every creation the framework
 makes (signup, `createsuperuser`, `Manager.CreateUser`). It holds as well for a
-user created through the store `auth.BunStore.RunInTx` hands to its function: that
-transaction is opened `READ COMMITTED` on PostgreSQL by the same rule, and the
-creation inside it is a savepoint that inherits the isolation, so the hook runs at
-`READ COMMITTED` there too. `RunInTx` takes no options; an application does not
-choose another isolation for it.
+user created through the store `auth.BunStore.RunInTx` hands to its function, when
+the store has a user-created hook registered: `RunInTx` opens that transaction
+`READ COMMITTED` on PostgreSQL by the same rule, and the creation inside it is a
+savepoint that inherits the isolation, so the hook runs at `READ COMMITTED` there
+too. A store with no user-created hook registered passes no options, as it always
+did: its `RunInTx` transaction runs at the database's
+`default_transaction_isolation`, so an application that sets that default to
+`SERIALIZABLE` for its own multi-statement logic keeps it. `RunInTx` takes no
+options.
 
 ## Pages
 

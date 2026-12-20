@@ -364,20 +364,23 @@ func (store *BunStore) GrantGroupPermission(
 }
 
 // RunInTx runs fn in one transaction on a store bound to it; the store keeps
-// the user-created hooks. On PostgreSQL the transaction is READ COMMITTED
-// whatever the database's default_transaction_isolation is, the same rule
-// InsertUser applies when it opens the transaction itself (S3f): a user
-// created inside it runs the hooks in a savepoint of this transaction, and a
-// hook that reads before the user row is committed (the personal-organization
-// hook reads the taken slugs) would otherwise fail with 40001 under a
-// SERIALIZABLE default, which nothing inside the transaction can retry. SQLite
-// takes no options.
+// the user-created hooks. A store with no user-created hook opens the
+// transaction with the database's default isolation, as it always did: nothing
+// in it needs another level, and an application that sets
+// default_transaction_isolation (SERIALIZABLE, say) for its own multi-statement
+// logic keeps it. A store with a hook registered opens it READ COMMITTED on
+// PostgreSQL whatever the default is, the same rule InsertUser applies when it
+// opens the transaction itself (S3f): a user created inside it runs the hooks
+// in a savepoint of this transaction, and a hook that reads before the user row
+// is committed (the personal-organization hook reads the taken slugs) would
+// otherwise fail with 40001 under a SERIALIZABLE default, which nothing inside
+// the transaction can retry. SQLite takes no options.
 func (store *BunStore) RunInTx(
 	ctx context.Context,
 	fn func(context.Context, *BunStore) error,
 ) error {
 	var options *sql.TxOptions
-	if store.dialect != "sqlite" {
+	if store.dialect != "sqlite" && len(store.hooks) > 0 {
 		options = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 	}
 	return store.db.RunInTx(ctx, options, func(ctx context.Context, tx bun.Tx) error {
