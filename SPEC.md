@@ -134,6 +134,8 @@ Role rules (all enforced server-side, independent of what the UI shows):
   organization cannot be deleted. Every other rule (inviting, other members,
   rename) applies to personal organizations unchanged.
 
+- **S3f** S3d and every other locked read-then-write in `orgs` hold whatever the database's default transaction isolation is (the store sets the isolation it relies on explicitly).
+
 ## 4. Slugs
 
 - **S4** A slug matches `^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$` (1 to 50
@@ -143,7 +145,7 @@ Role rules (all enforced server-side, independent of what the UI shows):
   with one `-`, trim leading and trailing `-`, cut to 50 characters and trim
   `-` again; an empty result becomes `org`. If that slug is taken, append
   `-2`, `-3`, ... (cutting the base so the whole stays within 50 characters),
-  choosing the lowest free suffix. Examples: `"Acme Corp"` -> `acme-corp`;
+  choosing the lowest free suffix. Allocation always finds a free slug: any number of concurrent creators of the same base all succeed (no 5xx), and allocating costs a constant number of queries, not one per taken suffix. Examples: `"Acme Corp"` -> `acme-corp`;
   `"alice"` taken -> `alice-2`; `"山田"` -> `org`.
 - **S4b** A slug given explicitly on the create form that is invalid re-renders
   the form with 422 and the field error
@@ -268,6 +270,8 @@ Successful POSTs redirect 303 (HTMX: `HX-Redirect` + 204). Each page has an
   replace this page by passing its own handler in the orgs configuration; the
   replacement still runs behind the org middleware.
 
+- **S15a** `GET /o/{slug}/` (the default home) and `GET /orgs/` show a `Sign out` button: a form posting to `/accounts/logout/` with the CSRF token.
+
 ### 8.4 Settings
 
 - **S16** `GET /o/{slug}/settings/` needs `orgs.change_organization` (else 403).
@@ -345,6 +349,8 @@ Successful POSTs redirect 303 (HTMX: `HX-Redirect` + 204). Each page has an
   the invitation's role, set `accepted_at` and `accepted_by_id`; 303 to
   `/o/{slug}/`. Accepting twice concurrently creates one membership and the
   second POST gets 404.
+- **S26a** An invitation is usable only while its inviter could still issue it. At accept time (S25 GET and S26 POST) an invitation whose inviter is no longer a member of the organization, no longer has `orgs.invite_member`, or (for an `owner` invitation) is no longer an owner, or whose `invited_by_id` is NULL, is treated as invalid: 404 with `This invitation is no longer valid.`. It is also left out of the S22 pending list.
+- **S26b** An accept racing the deletion of its organization never answers 5xx: the accept gets 404 (S25 text) or succeeds before the delete, and the delete succeeds.
 - **S27** The generated project's `SendInvitation` default writes the invitation
   URL to the server log at INFO (`invitation created`, with organization slug,
   email and URL) and returns nil, so invitations work locally without mail.
