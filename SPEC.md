@@ -325,8 +325,9 @@ Successful POSTs redirect 303 (HTMX: \`HX-Redirect\` + 204). Each page has an
   with status 201 showing the accept link once in an element with
   \`data-testid="invitation-link"\`. A \`SendInvitation\` error is logged and does
   not fail the request (the link is still shown).
-- **S23a** The raw token never appears in the database, in logs, or on any later
-  page view.
+- **S23a** The raw token never appears in the database, in any log line other than
+  the single `invitation created` line written by the generated default sender
+  (S27, which is the local delivery channel), or on any later page view.
 - **S24** Revoke: \`POST /o/{slug}/invitations/{id}/revoke/\` needs
   \`orgs.invite_member\`; an id belonging to another organization -> 404. Sets
   \`revoked_at\`; 303 to \`/o/{slug}/invitations/\`.
