@@ -113,6 +113,7 @@ func (handlers *Handlers) Routes(router chi.Router, configured *project.Project,
 			}
 		}
 	}
+	// RULING(Handler 2026-12-20): the current organization is resolved from the URL, /o/{slug}/...
 	router.Mount("/o/{slug}", organization)
 }
 

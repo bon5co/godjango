@@ -17,6 +17,8 @@ import (
 // Register it wherever the project builds an auth store:
 //
 //	auth.NewBunStore(db, auth.WithUserCreatedHook(orgs.PersonalOrganizationHook()))
+//
+// RULING(Handler 2026-12-20): every user always has a personal organization; no setting turns this off.
 func PersonalOrganizationHook() auth.UserCreatedHook {
 	return func(ctx context.Context, tx bun.IDB, user *auth.User) error {
 		userID := user.ID

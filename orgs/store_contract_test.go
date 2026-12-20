@@ -150,6 +150,7 @@ func migrationContract(t *testing.T, open openDB) {
 }
 
 func personalOrganizationContract(t *testing.T, open openDB) {
+	// RULING(Handler 2026-12-20): every user always has a personal organization.
 	ctx := context.Background()
 	db := open(t, auth.App, orgs.App)
 	store := orgs.NewStore(db)

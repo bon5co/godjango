@@ -107,6 +107,7 @@ func runHTTPContract(t *testing.T, base ...orgstest.Option) {
 		}
 	})
 
+	// RULING(Handler 2026-12-20): the current organization comes from the URL, /o/{slug}/...
 	t.Run("S5a Current inside and outside /o/{slug}", func(t *testing.T) {
 		env := newEnv(t, orgstest.WithApps(booksApp{}))
 		alice := env.NewUser("alice")

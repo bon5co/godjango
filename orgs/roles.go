@@ -11,6 +11,7 @@ import (
 // Role is a member's role in one organization. The three roles are fixed.
 type Role string
 
+// RULING(Handler 2026-12-20): roles are fixed: owner, admin, member, each with a permission set.
 const (
 	RoleOwner  Role = "owner"
 	RoleAdmin  Role = "admin"

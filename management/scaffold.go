@@ -25,6 +25,7 @@ type Scaffolder struct {
 	// orgs=true, the app registry lists orgs.App, and the generated server and
 	// services wire the personal-organization hook, the organization routes and
 	// the invitation sender.
+	// RULING(Handler 2026-12-20): godjango startproject chooses whether a project has organizations.
 	Orgs bool
 }
 
@@ -130,6 +131,7 @@ import (
 	"syscall"
 	"time"
 ORGS_SERVER_STD_IMPORTS
+
 	"github.com/bon5co/godjango/auth"
 	"github.com/bon5co/godjango/database"
 ORGS_SERVER_IMPORT

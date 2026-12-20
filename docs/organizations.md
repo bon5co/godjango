@@ -16,10 +16,11 @@ routes, no registered app. `/accounts/signup/` works in both kinds of project.
 Rulings behind the design:
 
 - The current organization comes from the URL: `/o/{slug}/...`. There is no
-  hidden "active organization" state.
+  hidden "active organization" state. (RULING(Handler 2026-12-20))
 - Roles are fixed: `owner`, `admin`, `member`. Each has a permission set, and
-  the project adds its own permissions to each role.
-- Every user always has a personal organization. No setting turns this off.
+  the project adds its own permissions to each role. (RULING(Handler 2026-12-20))
+- Every user always has a personal organization. No setting turns this off. (RULING(Handler 2026-12-20))
+- `godjango startproject` chooses whether a project has organizations. (RULING(Handler 2026-12-20))
 - Membership is the only way into an organization. `is_superuser`, `is_staff`
   and global `auth` permissions grant nothing inside `/o/{slug}/`.
 - Slugs are immutable after creation, so there are no old-URL redirects.
@@ -155,7 +156,7 @@ base only when the whole would exceed 50 characters. `"Acme Corp"` becomes
 `acme-corp`; a second `alice` becomes `alice-2`; `"山田"` becomes `org`.
 
 An insert that loses a race for a slug retries with the next suffix in a
-savepoint, so concurrent signups with the same username cannot fail each other.
+savepoint, so concurrent signups whose usernames derive the same slug cannot fail each other. (The same username fails on the user row, as before.)
 A personal organization is named after the username (cut to 100 characters, the
 name limit) and its slug is derived from the username.
 

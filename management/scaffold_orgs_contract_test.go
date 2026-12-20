@@ -68,6 +68,7 @@ func readGenerated(t *testing.T, root, name string) string {
 	return string(content)
 }
 
+// RULING(Handler 2026-12-20): godjango startproject chooses whether a project has organizations.
 func TestStartProjectGeneratesEveryShapeWithOrWithoutOrganizations(t *testing.T) {
 	for _, shape := range allProjectShapes {
 		t.Run(shape.name(), func(t *testing.T) {
@@ -140,6 +141,10 @@ func TestStartProjectGeneratesEveryShapeWithOrWithoutOrganizations(t *testing.T)
 				if strings.Contains(apps, "orgs.App") {
 					t.Error("apps.go lists orgs.App")
 				}
+			}
+			// The server's imports stay in two groups: standard library, then the rest.
+			if !strings.Contains(server, "\t\"time\"\n\n\t") {
+				t.Errorf("cmd/server/main.go lost the blank line after the standard-library imports:\n%s", server)
 			}
 			// Both shapes register the auth app and build one hook-free-or-hooked store pair.
 			if !strings.Contains(apps, "auth.App,") {
@@ -525,7 +530,7 @@ func TestGeneratedCheckAndServerRefuseInvalidOrganizationRoles(t *testing.T) {
 
 var csrfField = regexp.MustCompile(`name="csrf_token" value="([^"]+)"`)
 
-func TestGeneratedOrgsServerServesTheRootRedirectOrganizationPagesAndLogsInvitations(t *testing.T) {
+func TestGeneratedOrgsServerServesTheRootRedirectAndOrganizationPages(t *testing.T) {
 	t.Parallel()
 	root := generateShape(t, projectShape{"sqlite", true})
 	manage(t, root, "", nil, "migrate")
@@ -533,13 +538,28 @@ func TestGeneratedOrgsServerServesTheRootRedirectOrganizationPagesAndLogsInvitat
 	exerciseGeneratedOrgsServer(t, root, nil)
 }
 
-// exerciseGeneratedOrgsServer builds the project's server, starts it with env
-// added to a DATABASE_URL-free environment, and drives it over HTTP as the
-// superuser "root" (password "root-password") that the caller created:
-// the S12 root redirect, the real login page, the personal organization's
-// home, and the pages every slice registers. It is shared by the SQLite test
-// and the PostgreSQL integration test.
-func exerciseGeneratedOrgsServer(t *testing.T, root string, env []string) {
+// runningServer is a generated project's server, built and started on a free
+// port, with a client that does not follow redirects and keeps cookies.
+type runningServer struct {
+	base   string
+	client *http.Client
+	logs   *bytes.Buffer
+}
+
+func (server runningServer) get(t *testing.T, path string) (*http.Response, string) {
+	t.Helper()
+	response, err := server.client.Get(server.base + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+	return response, string(body)
+}
+
+// startGeneratedServer builds the project's cmd/server and runs it against the
+// DATABASE_URL-free environment plus env, until the test ends.
+func startGeneratedServer(t *testing.T, root string, env []string) runningServer {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "server")
 	build := exec.Command("go", "build", "-o", binary, "./cmd/server")
@@ -553,11 +573,11 @@ func exerciseGeneratedOrgsServer(t *testing.T, root string, env []string) {
 	}
 	address := listener.Addr().String()
 	_ = listener.Close()
-	var logs bytes.Buffer
+	logs := &bytes.Buffer{}
 	server := exec.Command(binary, address)
 	server.Dir = root
 	server.Env = append(append(withoutEnv(os.Environ(), "DATABASE_URL"), env...), "SESSION_SECRET=test-secret", "DEBUG=true")
-	server.Stdout, server.Stderr = &logs, &logs
+	server.Stdout, server.Stderr = logs, logs
 	if err := server.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -578,18 +598,46 @@ func exerciseGeneratedOrgsServer(t *testing.T, root string, env []string) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-
 	jar, _ := cookiejar.New(nil)
-	client := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return runningServer{
+		base:   base,
+		logs:   logs,
+		client: &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+	}
+}
+
+func TestGeneratedServerWithoutOrganizationsRegistersNoOrganizationRoutes(t *testing.T) {
+	t.Parallel()
+	root := generateShape(t, projectShape{"sqlite", false})
+	manage(t, root, "", nil, "migrate")
+	server := startGeneratedServer(t, root, nil)
+
+	// The framework owns none of these without organizations; a project is
+	// free to register its own "/".
+	for _, path := range []string{"/", "/orgs/", "/o/root/", "/o/root/members/", "/invitations/abc/"} {
+		if response, body := server.get(t, path); response.StatusCode != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404 in a project without organizations\n%s", path, response.StatusCode, body)
+		}
+	}
+	// The server itself is fine: the auth pages are there.
+	if response, _ := server.get(t, "/accounts/login/"); response.StatusCode != http.StatusOK {
+		t.Errorf("GET /accounts/login/ = %d", response.StatusCode)
+	}
+}
+
+// exerciseGeneratedOrgsServer starts the project's server with env added to a
+// DATABASE_URL-free environment and drives it over HTTP as the
+// superuser "root" (password "root-password") that the caller created:
+// the S12 root redirect, the real login page, the personal organization's
+// home, and the pages every slice registers. It is shared by the SQLite test
+// and the PostgreSQL integration test.
+func exerciseGeneratedOrgsServer(t *testing.T, root string, env []string) {
+	t.Helper()
+	srv := startGeneratedServer(t, root, env)
+	base, client, logs := srv.base, srv.client, srv.logs
 	get := func(path string) (*http.Response, string) {
 		t.Helper()
-		response, err := client.Get(base + path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer response.Body.Close()
-		body, _ := io.ReadAll(response.Body)
-		return response, string(body)
+		return srv.get(t, path)
 	}
 
 	// S12 anonymous.
