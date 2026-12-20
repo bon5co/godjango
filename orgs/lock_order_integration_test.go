@@ -4,6 +4,7 @@ package orgs_test
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -259,7 +260,11 @@ func TestWritesTakeTheOrganizationLockBeforeAnyChildRow(t *testing.T) {
 			write := shape.prepare(t, organization)
 
 			ctx := context.Background()
-			deleter, err := env.DB.Bun().BeginTx(ctx, nil)
+			// The delete runs at READ COMMITTED whatever the ambient default is:
+			// this test holds the organization lock by hand to order the two
+			// writes, and a snapshot taken at the lock would make the hand-held
+			// transaction itself fail with 40001 once the revoke commits.
+			deleter, err := env.DB.Bun().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 			if err != nil {
 				t.Fatal(err)
 			}
