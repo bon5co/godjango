@@ -43,22 +43,93 @@ type permissionModel struct {
 	Identity      string `bun:"identity,unique,notnull"`
 }
 
+// UserCreatedHook runs inside the transaction that inserts a new user, after
+// the user row exists. The transaction is the one argument a hook may use for
+// database access: a hook that reaches for the pool instead will wait on a
+// connection the transaction holds (SQLite is configured with exactly one),
+// and its writes would survive a rollback of the user. A hook error rolls the
+// user row back and is returned by Manager.CreateUser.
+type UserCreatedHook func(ctx context.Context, tx bun.IDB, user *User) error
+
+// StoreOption configures a BunStore when it is built.
+type StoreOption func(*BunStore)
+
+// WithUserCreatedHook registers a hook that runs, in registration order,
+// inside the user-creation transaction. A nil hook is ignored.
+func WithUserCreatedHook(hook UserCreatedHook) StoreOption {
+	return func(store *BunStore) {
+		if hook != nil {
+			store.hooks = append(store.hooks, hook)
+		}
+	}
+}
+
 // BunStore is GoDjangGo's default Bun-backed auth store.
 type BunStore struct {
 	db      *bun.DB
 	idb     bun.IDB
 	dialect string
+	hooks   []UserCreatedHook
 }
 
-func NewBunStore(db *database.DB) *BunStore {
-	return &BunStore{db: db.Bun(), idb: db.Bun(), dialect: db.Dialect()}
+// NewBunStore builds the default store. Hooks are fixed here, when the store
+// is built, so every place a project builds a store decides for itself
+// whether users it creates get the project's side effects.
+func NewBunStore(db *database.DB, options ...StoreOption) *BunStore {
+	store := &BunStore{db: db.Bun(), idb: db.Bun(), dialect: db.Dialect()}
+	for _, option := range options {
+		if option != nil {
+			option(store)
+		}
+	}
+	return store
 }
 
+// InsertUser inserts the user and runs every user-created hook in one
+// transaction. Without hooks it is the single insert it always was. Inside a
+// transaction opened by RunInTx the work runs in a savepoint, so a failing
+// hook removes the user row without aborting the caller's transaction.
 func (store *BunStore) InsertUser(ctx context.Context, user *User) error {
+	if len(store.hooks) == 0 {
+		return store.insertUser(ctx, store.idb, user)
+	}
+	run := func(ctx context.Context, tx bun.IDB) error {
+		if err := store.insertUser(ctx, tx, user); err != nil {
+			return err
+		}
+		for _, hook := range store.hooks {
+			if err := hook(ctx, tx, user); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	// On the pool this opens a transaction; on a transaction it opens a
+	// savepoint, so the caller's transaction survives a failed creation. On
+	// PostgreSQL the transaction is READ COMMITTED whatever the database's
+	// default_transaction_isolation is: a hook reads before the user row is
+	// committed (the personal-organization hook reads the taken slugs), and
+	// under SERIALIZABLE two concurrent creations then fail with 40001, which
+	// nothing inside the transaction can retry.
+	var options *sql.TxOptions
+	if store.dialect != "sqlite" {
+		options = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	err := store.idb.RunInTx(ctx, options, func(ctx context.Context, tx bun.Tx) error {
+		return run(ctx, tx)
+	})
+	if err != nil && store.dialect != "sqlite" {
+		// The row was rolled back; do not leave the generated id behind.
+		user.ID = ""
+	}
+	return err
+}
+
+func (store *BunStore) insertUser(ctx context.Context, idb bun.IDB, user *User) error {
 	if store.dialect == "sqlite" && user.ID == "" {
 		user.ID = uuid.NewString()
 	}
-	_, err := store.idb.NewInsert().
+	_, err := idb.NewInsert().
 		Model(user).
 		Returning("id").
 		Exec(ctx)
@@ -292,12 +363,28 @@ func (store *BunStore) GrantGroupPermission(
 	)
 }
 
+// RunInTx runs fn in one transaction on a store bound to it; the store keeps
+// the user-created hooks. A store with no user-created hook opens the
+// transaction with the database's default isolation, as it always did: nothing
+// in it needs another level, and an application that sets
+// default_transaction_isolation (SERIALIZABLE, say) for its own multi-statement
+// logic keeps it. A store with a hook registered opens it READ COMMITTED on
+// PostgreSQL whatever the default is, the same rule InsertUser applies when it
+// opens the transaction itself (S3f): a user created inside it runs the hooks
+// in a savepoint of this transaction, and a hook that reads before the user row
+// is committed (the personal-organization hook reads the taken slugs) would
+// otherwise fail with 40001 under a SERIALIZABLE default, which nothing inside
+// the transaction can retry. SQLite takes no options.
 func (store *BunStore) RunInTx(
 	ctx context.Context,
 	fn func(context.Context, *BunStore) error,
 ) error {
-	return store.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		return fn(ctx, &BunStore{db: store.db, idb: tx, dialect: store.dialect})
+	var options *sql.TxOptions
+	if store.dialect != "sqlite" && len(store.hooks) > 0 {
+		options = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	return store.db.RunInTx(ctx, options, func(ctx context.Context, tx bun.Tx) error {
+		return fn(ctx, &BunStore{db: store.db, idb: tx, dialect: store.dialect, hooks: store.hooks})
 	})
 }
 

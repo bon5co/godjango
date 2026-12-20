@@ -38,6 +38,14 @@ type CheckProvider interface {
 	Checks() []Check
 }
 
+// SettingsCheckProvider is implemented by apps whose diagnostics depend on
+// the project's settings, which a plain Check cannot see. Project.Check hands
+// the project's own settings to each such app, so an app can validate the
+// part of them it consumes without a package-level variable carrying it.
+type SettingsCheckProvider interface {
+	SettingsChecks(Settings) []Check
+}
+
 // Project is the validated settings and ordered app registry.
 type Project struct {
 	settings Settings
@@ -96,11 +104,14 @@ func (p *Project) App(name string) (App, bool) {
 func (p *Project) Check(ctx context.Context) error {
 	var checkErrors []error
 	for _, app := range p.apps {
-		provider, ok := app.(CheckProvider)
-		if !ok {
-			continue
+		var checks []Check
+		if provider, ok := app.(CheckProvider); ok {
+			checks = append(checks, provider.Checks()...)
 		}
-		for _, check := range provider.Checks() {
+		if provider, ok := app.(SettingsCheckProvider); ok {
+			checks = append(checks, provider.SettingsChecks(p.settings)...)
+		}
+		for _, check := range checks {
 			if err := ctx.Err(); err != nil {
 				checkErrors = append(checkErrors, err)
 				return errors.Join(checkErrors...)

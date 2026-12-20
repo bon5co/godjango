@@ -13,6 +13,12 @@ import (
 // Permission uses Django's stable "app.codename" representation.
 type Permission string
 
+// Valid reports whether the permission is in "app.codename" form: exactly one
+// dot, with something on both sides of it.
+func (permission Permission) Valid() bool {
+	return validPermission(permission)
+}
+
 type Group struct {
 	Name        string
 	Permissions []Permission

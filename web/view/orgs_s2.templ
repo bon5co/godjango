@@ -1,0 +1,8 @@
+package view
+
+// LinkWithNote renders a link followed by a short note in the same item, such
+// as an organization name followed by the caller's role in it.
+templ LinkWithNote(href string, label string, note string) {
+	<a href={ templ.SafeURL(href) }>{ label }</a>
+	<span class="gd-note">{ note }</span>
+}

@@ -35,6 +35,10 @@ Then open <http://127.0.0.1:8000/accounts/login/>. A SQLite project stores its
 data in `./db.sqlite` by default. Leave out `--db sqlite` to create a
 PostgreSQL project, which requires `DATABASE_URL`.
 
+Add `--orgs` (`godjango startproject --db sqlite --orgs bookshelf`) for a
+project with organizations: every user gets a personal organization, and pages
+live under `/o/{slug}/`. See [organizations](docs/organizations.md).
+
 `startproject` pins the framework version it was installed at, so install from
 a module path and version. A local `go build` reports `(devel)`, and
 `startproject` refuses it.
@@ -86,6 +90,7 @@ no build tags. See [management CLI](docs/management-cli.md).
 | Routing, middleware, sessions, CSRF, auth flows, proxies, body limits | [HTTP runtime](docs/http-runtime.md) |
 | templ views, HTMX fragments, assets, stylesheets, scripts, head metadata | [views](docs/views.md) |
 | Management CLI | [management CLI](docs/management-cli.md) |
+| Organizations: personal organizations, roles, invitations, `/o/{slug}/` routes | [organizations](docs/organizations.md) |
 | Django auth tests ported as contracts | [auth test port](docs/django-auth-test-port.md) |
 | Browser E2E of a generated project | [E2E plan](docs/user-system-e2e-plan.md) |
 | CI gates | [continuous integration](docs/ci.md) |
