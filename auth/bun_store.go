@@ -43,22 +43,89 @@ type permissionModel struct {
 	Identity      string `bun:"identity,unique,notnull"`
 }
 
+// UserCreatedHook runs inside the transaction that inserts a new user, after
+// the user row exists. The transaction is the one argument a hook may use for
+// database access: a hook that reaches for the pool instead will wait on a
+// connection the transaction holds (SQLite is configured with exactly one),
+// and its writes would survive a rollback of the user. A hook error rolls the
+// user row back and is returned by Manager.CreateUser.
+type UserCreatedHook func(ctx context.Context, tx bun.IDB, user *User) error
+
+// StoreOption configures a BunStore when it is built.
+type StoreOption func(*BunStore)
+
+// WithUserCreatedHook registers a hook that runs, in registration order,
+// inside the user-creation transaction. A nil hook is ignored.
+func WithUserCreatedHook(hook UserCreatedHook) StoreOption {
+	return func(store *BunStore) {
+		if hook != nil {
+			store.hooks = append(store.hooks, hook)
+		}
+	}
+}
+
 // BunStore is GoDjangGo's default Bun-backed auth store.
 type BunStore struct {
 	db      *bun.DB
 	idb     bun.IDB
 	dialect string
+	hooks   []UserCreatedHook
 }
 
-func NewBunStore(db *database.DB) *BunStore {
-	return &BunStore{db: db.Bun(), idb: db.Bun(), dialect: db.Dialect()}
+// NewBunStore builds the default store. Hooks are fixed here, when the store
+// is built, so every place a project builds a store decides for itself
+// whether users it creates get the project's side effects.
+func NewBunStore(db *database.DB, options ...StoreOption) *BunStore {
+	store := &BunStore{db: db.Bun(), idb: db.Bun(), dialect: db.Dialect()}
+	for _, option := range options {
+		if option != nil {
+			option(store)
+		}
+	}
+	return store
 }
 
+// InsertUser inserts the user and runs every user-created hook in one
+// transaction. Without hooks it is the single insert it always was. Inside a
+// transaction opened by RunInTx the work runs in a savepoint, so a failing
+// hook removes the user row without aborting the caller's transaction.
 func (store *BunStore) InsertUser(ctx context.Context, user *User) error {
+	if len(store.hooks) == 0 {
+		return store.insertUser(ctx, store.idb, user)
+	}
+	run := func(ctx context.Context, tx bun.IDB) error {
+		if err := store.insertUser(ctx, tx, user); err != nil {
+			return err
+		}
+		for _, hook := range store.hooks {
+			if err := hook(ctx, tx, user); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	var err error
+	if outer, nested := store.idb.(bun.Tx); nested {
+		err = outer.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			return run(ctx, tx)
+		})
+	} else {
+		err = store.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			return run(ctx, tx)
+		})
+	}
+	if err != nil && store.dialect != "sqlite" {
+		// The row was rolled back; do not leave the generated id behind.
+		user.ID = ""
+	}
+	return err
+}
+
+func (store *BunStore) insertUser(ctx context.Context, idb bun.IDB, user *User) error {
 	if store.dialect == "sqlite" && user.ID == "" {
 		user.ID = uuid.NewString()
 	}
-	_, err := store.idb.NewInsert().
+	_, err := idb.NewInsert().
 		Model(user).
 		Returning("id").
 		Exec(ctx)
@@ -297,7 +364,7 @@ func (store *BunStore) RunInTx(
 	fn func(context.Context, *BunStore) error,
 ) error {
 	return store.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		return fn(ctx, &BunStore{db: store.db, idb: tx, dialect: store.dialect})
+		return fn(ctx, &BunStore{db: store.db, idb: tx, dialect: store.dialect, hooks: store.hooks})
 	})
 }
 
