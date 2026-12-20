@@ -15,7 +15,6 @@
 //
 // Run (from the checkout root, at 44591f0c89f0897c1e99c74ae20966a148edaa50):
 //
-//	cp /Volumes/ks2tb/Projects/godjango_runs/orgs/review-3/failing-tests/R3F3_slug_allocation_sqlite_scan_test.go orgs/
 //	go test -count=1 -run 'TestR3F3' -v ./orgs/
 //	rm orgs/R3F3_slug_allocation_sqlite_scan_test.go
 package orgs_test

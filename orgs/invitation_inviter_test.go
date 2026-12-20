@@ -1,6 +1,6 @@
 // Destination: orgs/H1_invitation_outlives_inviter_test.go, package orgs_test.
 //
-// Hypothesis H1 (SPEC is silent, so this is a design question, not a confirmed
+// Hypothesis H1 (the contract is silent, so this is a design question, not a confirmed
 // violation): a pending invitation keeps its role grant after the member who
 // created it is removed. orgs_invitations.invited_by_id only goes NULL when the
 // USER row is deleted (ON DELETE SET NULL), and RemoveMember does not touch

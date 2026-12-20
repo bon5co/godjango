@@ -13,7 +13,7 @@
 //
 // Run:
 //
-//	export GODJANGO_TEST_DATABASE_URL='postgres://calicoagent@localhost:5432/postgres?sslmode=disable'
+//	export GODJANGO_TEST_DATABASE_URL='postgres://postgres@localhost:5432/postgres?sslmode=disable'
 //	go test -count=3 -tags=integration -run 'TestF4' -v ./orgs/
 package orgs_test
 

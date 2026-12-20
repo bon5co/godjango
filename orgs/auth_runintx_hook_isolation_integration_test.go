@@ -10,14 +10,14 @@
 // at the database default. docs/organizations.md ("User-creation seam") says
 // "the application chooses that isolation", but RunInTx takes no options and
 // is the only constructor of a transaction-bound hooked store, so an
-// application cannot choose. SPEC S4a: any number of concurrent creators of
+// application cannot choose. the organizations contract (S4a): any number of concurrent creators of
 // one slug base all succeed (no 5xx); S3f: the store sets the isolation it
 // relies on explicitly. Under a SERIALIZABLE default, concurrent creations
 // fail with 40001 and no creation can be retried inside the transaction.
 //
 // Run:
 //
-//	export GODJANGO_TEST_DATABASE_URL='postgres://calicoagent@localhost:5432/postgres?sslmode=disable'
+//	export GODJANGO_TEST_DATABASE_URL='postgres://postgres@localhost:5432/postgres?sslmode=disable'
 //	go test -count=1 -tags=integration -run 'TestR2F2' -v ./orgs/
 package orgs_test
 

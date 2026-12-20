@@ -11,7 +11,7 @@
 // isolation. Under REPEATABLE READ or SERIALIZABLE, an UPDATE that waits for a
 // row lock held by a concurrent transaction and then finds the row deleted (or
 // changed) fails with 40001 instead of matching zero rows, so both handlers
-// answer 500 where READ COMMITTED answers 404. SPEC S3f says the store sets the
+// answer 500 where READ COMMITTED answers 404. the organizations contract (S3f) says the store sets the
 // isolation it relies on explicitly whatever the database default is, S26b and
 // docs/organizations.md ("a revoke ... racing a delete likewise end in success
 // or 404") promise no 5xx.
@@ -21,7 +21,7 @@
 //
 // Run:
 //
-//	export GODJANGO_TEST_DATABASE_URL='postgres://calicoagent@localhost:5432/postgres?sslmode=disable'
+//	export GODJANGO_TEST_DATABASE_URL='postgres://postgres@localhost:5432/postgres?sslmode=disable'
 //	go test -count=1 -tags=integration -run 'TestR2F1' -v ./orgs/
 package orgs_test
 

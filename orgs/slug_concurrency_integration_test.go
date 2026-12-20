@@ -13,7 +13,7 @@
 //
 // Run (PostgreSQL only; SQLite serialises writers and passes):
 //
-//	export GODJANGO_TEST_DATABASE_URL='postgres://calicoagent@localhost:5432/postgres?sslmode=disable'
+//	export GODJANGO_TEST_DATABASE_URL='postgres://postgres@localhost:5432/postgres?sslmode=disable'
 //	go test -count=1 -tags=integration -run 'TestF1' -v ./orgs/
 package orgs_test
 

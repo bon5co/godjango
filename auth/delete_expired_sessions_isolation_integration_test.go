@@ -20,8 +20,7 @@
 //
 // Run (from the checkout root, at 44591f0c89f0897c1e99c74ae20966a148edaa50):
 //
-//	cp /Volumes/ks2tb/Projects/godjango_runs/orgs/review-3/failing-tests/R3F4_delete_expired_sessions_isolation_integration_test.go auth/
-//	export GODJANGO_TEST_DATABASE_URL='postgres://calicoagent@localhost:5432/postgres?sslmode=disable'
+//	export GODJANGO_TEST_DATABASE_URL='postgres://postgres@localhost:5432/postgres?sslmode=disable'
 //	go test -count=1 -tags=integration -run 'TestR3F4' -v ./auth/
 //	rm auth/R3F4_delete_expired_sessions_isolation_integration_test.go
 package auth_test

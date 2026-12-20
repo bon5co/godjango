@@ -18,7 +18,7 @@ func permissionNames(set map[auth.Permission]struct{}) []string {
 }
 
 func TestBuiltInPermissionTable(t *testing.T) {
-	// SPEC section 3, row by row. A blank cell is false.
+	// The role permission table in docs/organizations.md, row by row. A blank cell is false.
 	// RULING(Handler 2026-12-20): roles are fixed (owner, admin, member), each with a permission set.
 	table := []struct {
 		permission auth.Permission
