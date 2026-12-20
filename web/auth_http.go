@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/a-h/templ"
 	"github.com/bon5co/godjango/auth"
 	"github.com/bon5co/godjango/web/view"
 	"github.com/go-chi/chi/v5"
@@ -20,6 +21,7 @@ type AuthBackend interface {
 	UserByID(context.Context, string) (*auth.User, error)
 	UsersByEmail(context.Context, string) ([]*auth.User, error)
 	SetPassword(context.Context, *auth.User, string) error
+	CreateUser(context.Context, auth.CreateUserOptions) (*auth.User, error)
 }
 
 type ResetMessage struct {
@@ -59,6 +61,8 @@ func (handlers *AuthHandlers) Routes(router chi.Router) {
 	router.Get("/accounts/login/", handlers.loginForm)
 	router.Post("/accounts/login/", handlers.login)
 	router.Post("/accounts/logout/", handlers.logout)
+	router.Get("/accounts/signup/", handlers.signupForm)
+	router.Post("/accounts/signup/", handlers.signup)
 	router.With(RequireAuthentication()).Get(
 		"/accounts/password-change/",
 		handlers.passwordChangeForm,
@@ -440,7 +444,7 @@ func (handlers *AuthHandlers) renderLogin(
 			{Name: "next", Type: "hidden", Value: next},
 		},
 		SubmitLabel: "Sign in",
-	}, errors)
+	}, errors, view.Link(signupAuthLink("/accounts/signup/", next), "Sign up"))
 }
 
 func (handlers *AuthHandlers) renderPasswordChange(
@@ -536,13 +540,14 @@ func (handlers *AuthHandlers) renderForm(
 	title string,
 	form view.FormData,
 	errors map[string][]string,
+	extra ...templ.Component,
 ) {
 	setCSRFHeader(response, request)
 	status := http.StatusOK
 	if len(errors) > 0 {
 		status = http.StatusUnprocessableEntity
 	}
-	content := view.Page(title, view.Form(form))
+	content := view.Page(title, append([]templ.Component{view.Form(form)}, extra...)...)
 	if view.IsHTMX(request) {
 		content = view.Form(form)
 	}

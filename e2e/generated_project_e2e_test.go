@@ -119,13 +119,13 @@ func TestGeneratedProjectProductionBrowserFlows(t *testing.T) {
 	defer stopBrowser()
 
 	visit(t, browser, baseURL+"/", "body")
-	click(t, browser, `a[href="/register/"]`)
-	wait(t, browser, `form[action="/register/"]`)
-	screenshot(t, browser, results, "01-register-form.png")
+	click(t, browser, `a[href="/accounts/signup/"]`)
+	wait(t, browser, `form[action="/accounts/signup/"]`)
+	screenshot(t, browser, results, "01-signup-form.png")
 	click(t, browser, `button[type="submit"]`)
 	wait(t, browser, `[name="username"][aria-invalid="true"]`)
 	assertJS(t, browser, `document.activeElement.name`, "username")
-	screenshot(t, browser, results, "02-register-validation.png")
+	screenshot(t, browser, results, "02-signup-validation.png")
 
 	fill(t, browser, `[name="username"]`, aliceUsername)
 	fill(t, browser, `[name="email"]`, "ALICE@EXAMPLE.COM")
@@ -133,7 +133,7 @@ func TestGeneratedProjectProductionBrowserFlows(t *testing.T) {
 	fill(t, browser, `[name="password2"]`, alicePassword)
 	click(t, browser, `button[type="submit"]`)
 	waitText(t, browser, "Signed in as alice")
-	screenshot(t, browser, results, "03-registered.png")
+	screenshot(t, browser, results, "03-signed-up.png")
 
 	var persisted struct {
 		ID          string `bun:"id"`
