@@ -2,8 +2,8 @@ package orgs
 
 import (
 	"context"
-	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -60,11 +60,38 @@ func SlugFromName(name string) string {
 	return slug
 }
 
+// slugCandidate is the n-th slug S4a tries for base: base itself for n 1, then
+// base-2, base-3, ..., with base cut so the whole stays within 50 characters.
+// Cutting depends on how many digits the suffix has, so base-9 and base-10 of
+// a 50-character base do not share a prefix.
+func slugCandidate(base string, n int) string {
+	if n <= 1 {
+		return base
+	}
+	digits := strconv.Itoa(n)
+	return slugCut(base, len(digits)) + "-" + digits
+}
+
+// slugCut is base as cut to leave room for a hyphen and a suffix of the given
+// number of digits within 50 characters.
+func slugCut(base string, digits int) string {
+	if room := SlugMaxLength - 1 - digits; len(base) > room {
+		return base[:room]
+	}
+	return base
+}
+
 // UniqueSlug returns base when it is free, otherwise base-2, base-3, ... the
 // lowest free suffix, cutting base so the whole stays within 50 characters.
+//
+// It asks taken about one candidate at a time, so it costs one query per taken
+// suffix when taken is a database lookup. The store does not use it for that
+// reason: it reads every taken candidate of a base in one query and calls
+// lowestFreeSlug on the result. UniqueSlug stays for callers whose taken is
+// cheap.
 func UniqueSlug(ctx context.Context, base string, taken func(context.Context, string) (bool, error)) (string, error) {
-	candidate := base
-	for suffix := 2; ; suffix++ {
+	for n := 1; ; n++ {
+		candidate := slugCandidate(base, n)
 		used, err := taken(ctx, candidate)
 		if err != nil {
 			return "", err
@@ -72,12 +99,18 @@ func UniqueSlug(ctx context.Context, base string, taken func(context.Context, st
 		if !used {
 			return candidate, nil
 		}
-		tail := fmt.Sprintf("-%d", suffix)
-		cut := base
-		if len(cut)+len(tail) > SlugMaxLength {
-			cut = cut[:SlugMaxLength-len(tail)]
+	}
+}
+
+// lowestFreeSlug returns the first of base, base-2, base-3, ... that is not in
+// taken. It reads nothing but its arguments, so a caller that holds the set of
+// taken slugs finds the free one without a query per candidate.
+func lowestFreeSlug(base string, taken map[string]struct{}) string {
+	for n := 1; ; n++ {
+		candidate := slugCandidate(base, n)
+		if _, used := taken[candidate]; !used {
+			return candidate
 		}
-		candidate = cut + tail
 	}
 }
 

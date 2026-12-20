@@ -13,6 +13,7 @@ import (
 	"github.com/bon5co/godjango/database"
 	"github.com/google/uuid"
 	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect"
 )
 
 var (
@@ -42,10 +43,28 @@ func (store *Store) DB() bun.IDB { return store.db }
 
 // RunInTx runs fn in one transaction. Inside it, use only tx: on SQLite the
 // pool holds a single connection, which the transaction already owns.
+//
+// S3f: the isolation the store relies on is set explicitly. On PostgreSQL the
+// transaction is READ COMMITTED whatever
+// default_transaction_isolation says: every locked read-then-write in this
+// package takes the row lock first and then reads, and relies on each
+// statement after the lock seeing what the lock holder before it committed.
+// SQLite has one writer at a time and takes no options.
 func (store *Store) RunInTx(ctx context.Context, fn func(ctx context.Context, tx bun.IDB) error) error {
-	return store.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	return store.db.RunInTx(ctx, txOptions(store.db), func(ctx context.Context, tx bun.Tx) error {
 		return fn(ctx, tx)
 	})
+}
+
+// txOptions are the options every transaction of this package begins with:
+// READ COMMITTED on PostgreSQL (S3f), none on SQLite. A savepoint, which is
+// what a transaction opened on an existing transaction is, takes no options
+// and inherits its parent's isolation.
+func txOptions(idb bun.IDB) *sql.TxOptions {
+	if idb.Dialect().Name() == dialect.PG {
+		return &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	return nil
 }
 
 // OrganizationBySlug returns the organization with this slug, or ErrNotFound.
@@ -250,15 +269,69 @@ type createParams struct {
 	SlugBase       string
 	OwnerID        string
 	PersonalUserID *string
+	// listTaken replaces slugsOfBase. Only tests set it, to stand in for a
+	// transaction snapshot that cannot see the slugs concurrent creators took.
+	listTaken func(ctx context.Context, idb bun.IDB, base string) (map[string]struct{}, error)
 }
 
-const slugInsertAttempts = 20
+// slugSuffixDigits is how many digits of suffix slugsOfBase asks the database
+// about: base-2 to base-999999. A base whose taken suffixes run past that is
+// still allocated correctly, one retry per further taken suffix.
+const slugSuffixDigits = 6
 
-// createOrganization inserts the organization and its owner membership. Each
-// attempt runs in its own transaction, which on an existing transaction is a
-// savepoint: a slug that loses a race to a concurrent insert fails that
-// attempt only, so the caller's PostgreSQL transaction is not aborted and the
-// next attempt picks the next free slug.
+// slugsOfBase returns the slugs that can be taken candidates of base
+// (S4a): base itself and everything that begins with base- (or, for a base
+// cut to fit 50 characters, with the cut it has at each suffix length). It is
+// one query whatever number of suffixes are taken. It may return more than
+// the candidates, such as acme-corp for base acme; the caller only looks
+// candidates up in the set. base comes from SlugFromName, so it holds nothing
+// that LIKE treats as a wildcard.
+func slugsOfBase(ctx context.Context, idb bun.IDB, base string) (map[string]struct{}, error) {
+	condition := "slug = ?"
+	args := []any{base}
+	seen := map[string]bool{}
+	for digits := 1; digits <= slugSuffixDigits; digits++ {
+		prefix := slugCut(base, digits)
+		if seen[prefix] {
+			continue
+		}
+		seen[prefix] = true
+		condition += " OR slug LIKE ?"
+		args = append(args, prefix+"-%")
+	}
+	var slugs []string
+	err := idb.NewSelect().
+		TableExpr("orgs_organizations").
+		Column("slug").
+		Where(condition, args...).
+		Scan(ctx, &slugs)
+	if err != nil {
+		return nil, err
+	}
+	taken := make(map[string]struct{}, len(slugs))
+	for _, slug := range slugs {
+		taken[slug] = struct{}{}
+	}
+	return taken, nil
+}
+
+// createOrganization inserts the organization and its owner membership.
+//
+// A given slug is inserted as it is: taken is ErrSlugTaken. A derived slug (S4a)
+// is allocated like this: one query reads every taken candidate of the base,
+// the lowest free suffix is tried, and a unique violation on the slug (another
+// creator took that candidate first) adds the candidate to the taken set,
+// re-reads the set, and tries the next free one. Each retry therefore moves to
+// a candidate not tried before, whether or not the re-read sees the winner
+// (under READ COMMITTED it does; the personal-organization hook runs in the
+// auth store's transaction, whose isolation is not ours, so the loop cannot
+// rely on it). There is no attempt cap: a free suffix exists, every failed
+// attempt rules one out for good, so the loop ends with a slug unless the
+// context is cancelled or the database fails for another reason.
+//
+// Each attempt runs in its own transaction, which on an existing transaction
+// is a savepoint: a slug that loses a race fails that attempt only, so the
+// caller's PostgreSQL transaction is not aborted.
 func createOrganization(ctx context.Context, idb bun.IDB, now time.Time, params createParams) (*Organization, error) {
 	organization := &Organization{
 		ID:             uuid.NewString(),
@@ -266,24 +339,8 @@ func createOrganization(ctx context.Context, idb bun.IDB, now time.Time, params 
 		PersonalUserID: params.PersonalUserID,
 		CreatedAt:      now,
 	}
-	explicit := params.Slug != ""
-	if explicit {
-		if !ValidSlug(params.Slug) {
-			return nil, ErrInvalidSlug
-		}
-		organization.Slug = params.Slug
-	}
-	for attempt := 0; attempt < slugInsertAttempts; attempt++ {
-		if !explicit {
-			slug, err := UniqueSlug(ctx, params.SlugBase, func(ctx context.Context, candidate string) (bool, error) {
-				return slugTaken(ctx, idb, candidate)
-			})
-			if err != nil {
-				return nil, err
-			}
-			organization.Slug = slug
-		}
-		err := idb.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	insert := func() error {
+		return idb.RunInTx(ctx, txOptions(idb), func(ctx context.Context, tx bun.Tx) error {
 			if _, err := tx.NewInsert().Model(organization).Exec(ctx); err != nil {
 				return err
 			}
@@ -295,16 +352,54 @@ func createOrganization(ctx context.Context, idb bun.IDB, now time.Time, params 
 			}).Exec(ctx)
 			return err
 		})
+	}
+
+	if params.Slug != "" {
+		if !ValidSlug(params.Slug) {
+			return nil, ErrInvalidSlug
+		}
+		organization.Slug = params.Slug
+		switch err := insert(); {
+		case err == nil:
+			return organization, nil
+		case isSlugConflict(err):
+			return nil, ErrSlugTaken
+		default:
+			return nil, err
+		}
+	}
+
+	listTaken := params.listTaken
+	if listTaken == nil {
+		listTaken = slugsOfBase
+	}
+	taken, err := listTaken(ctx, idb, params.SlugBase)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		organization.Slug = lowestFreeSlug(params.SlugBase, taken)
+		err := insert()
 		switch {
 		case err == nil:
 			return organization, nil
 		case !isSlugConflict(err):
 			return nil, err
-		case explicit:
-			return nil, ErrSlugTaken
+		}
+		// Lost this candidate: it is taken, whether or not the next read
+		// shows it. Then pick up whatever else was committed meanwhile.
+		taken[organization.Slug] = struct{}{}
+		fresh, err := listTaken(ctx, idb, params.SlugBase)
+		if err != nil {
+			return nil, err
+		}
+		for slug := range fresh {
+			taken[slug] = struct{}{}
 		}
 	}
-	return nil, errors.New("godjango orgs: could not find a free slug")
 }
 
 // isSlugConflict recognises the unique violation on orgs_organizations.slug on

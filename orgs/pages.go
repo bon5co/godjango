@@ -64,6 +64,18 @@ func renderOrgForm(response http.ResponseWriter, request *http.Request, title st
 	}
 }
 
+// signOutForm is the Sign out button (S15a): a form posting to
+// /accounts/logout/ with the CSRF token, the same logout the login page's
+// session uses. The default organization home and the organization list carry
+// it, so a signed-in user is never left without a way out.
+func signOutForm(request *http.Request) templ.Component {
+	return view.ActionForm(view.ActionFormData{
+		Action:    "/accounts/logout/",
+		CSRFToken: web.CSRFToken(request),
+		Label:     "Sign out",
+	})
+}
+
 // redirectOrg answers a successful POST: 303 for a browser form, HX-Redirect
 // with 204 for an HTMX request.
 func redirectOrg(response http.ResponseWriter, request *http.Request, target string) {

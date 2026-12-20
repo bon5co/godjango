@@ -105,8 +105,17 @@ func (store *BunStore) InsertUser(ctx context.Context, user *User) error {
 		return nil
 	}
 	// On the pool this opens a transaction; on a transaction it opens a
-	// savepoint, so the caller's transaction survives a failed creation.
-	err := store.idb.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	// savepoint, so the caller's transaction survives a failed creation. On
+	// PostgreSQL the transaction is READ COMMITTED whatever the database's
+	// default_transaction_isolation is: a hook reads before the user row is
+	// committed (the personal-organization hook reads the taken slugs), and
+	// under SERIALIZABLE two concurrent creations then fail with 40001, which
+	// nothing inside the transaction can retry.
+	var options *sql.TxOptions
+	if store.dialect != "sqlite" {
+		options = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	err := store.idb.RunInTx(ctx, options, func(ctx context.Context, tx bun.Tx) error {
 		return run(ctx, tx)
 	})
 	if err != nil && store.dialect != "sqlite" {
