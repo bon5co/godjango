@@ -8,15 +8,20 @@ import (
 
 // RenameOrganization changes an organization's name. The slug never changes.
 // Clean the name with CleanName first. It returns ErrNotFound when the
-// organization no longer exists.
+// organization no longer exists, whatever the database's default isolation is:
+// the update runs in RunInTx (READ COMMITTED on PostgreSQL, S3f), where an
+// update that waited for a row lock and finds the row deleted matches nothing,
+// instead of failing with a serialization error.
 func (store *Store) RenameOrganization(ctx context.Context, organizationID, name string) error {
-	result, err := store.db.NewRaw(
-		"UPDATE orgs_organizations SET name = ? WHERE id = ?", name, organizationID,
-	).Exec(ctx)
-	if err != nil {
-		return err
-	}
-	return requireRow(result)
+	return store.RunInTx(ctx, func(ctx context.Context, tx bun.IDB) error {
+		result, err := tx.NewRaw(
+			"UPDATE orgs_organizations SET name = ? WHERE id = ?", name, organizationID,
+		).Exec(ctx)
+		if err != nil {
+			return err
+		}
+		return requireRow(result)
+	})
 }
 
 // DeleteOrganization deletes a non-personal organization. Its memberships and

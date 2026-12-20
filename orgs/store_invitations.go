@@ -196,16 +196,22 @@ func (store *Store) RevokeInvitation(ctx context.Context, organizationID, invita
 	if err != nil {
 		return ErrNotFound
 	}
-	result, err := store.db.NewUpdate().Model((*Invitation)(nil)).
-		Set("revoked_at = ?", now.UTC()).
-		Where("id = ?", parsed.String()).
-		Where("organization_id = ?", organizationID).
-		Where(invitationsPendingCondition, now.UTC()).
-		Exec(ctx)
-	if err != nil {
-		return err
-	}
-	return invitationsRequireOneRow(result)
+	// One conditional UPDATE, in RunInTx so that it runs at READ COMMITTED on
+	// PostgreSQL whatever default_transaction_isolation is (S3f): an accept that
+	// commits first leaves the update with no pending row to match (404), where
+	// REPEATABLE READ and SERIALIZABLE would fail it with 40001.
+	return store.RunInTx(ctx, func(ctx context.Context, tx bun.IDB) error {
+		result, err := tx.NewUpdate().Model((*Invitation)(nil)).
+			Set("revoked_at = ?", now.UTC()).
+			Where("id = ?", parsed.String()).
+			Where("organization_id = ?", organizationID).
+			Where(invitationsPendingCondition, now.UTC()).
+			Exec(ctx)
+		if err != nil {
+			return err
+		}
+		return invitationsRequireOneRow(result)
+	})
 }
 
 // InvitationByToken returns the valid invitation the token belongs to, with
