@@ -217,6 +217,6 @@ func (handlers *Handlers) organizationHome(response http.ResponseWriter, request
 		links = append(links, view.Link("/o/"+organization.Slug+"/settings/", "Settings"))
 	}
 	links = append(links, view.Link("/orgs/", "All organizations"))
-	components = append(components, view.List(links...))
+	components = append(components, view.List(links...), signOutForm(request))
 	renderOrgPage(response, request, organization.Name, 0, components...)
 }

@@ -159,12 +159,28 @@ ASCII letters, digits and inner hyphens (`orgs.ValidSlug`).
 When no slug is given, `orgs.SlugFromName` derives one: NFKC-normalise,
 lowercase, replace every run of characters outside `[a-z0-9]` with one `-`,
 trim `-`, cut to 50 characters, trim again; an empty result becomes `org`.
-`orgs.UniqueSlug` appends `-2`, `-3`, ... until the slug is free, cutting the
-base only when the whole would exceed 50 characters. `"Acme Corp"` becomes
-`acme-corp`; a second `alice` becomes `alice-2`; `"山田"` becomes `org`.
+If that slug is taken, `-2`, `-3`, ... is appended and the lowest free suffix is
+used, cutting the base only when the whole would exceed 50 characters.
+`"Acme Corp"` becomes `acme-corp`; a second `alice` becomes `alice-2`; `"山田"`
+becomes `org`.
 
-An insert that loses a race for a slug retries with the next suffix in a
-savepoint, so concurrent signups whose usernames derive the same slug cannot fail each other. (The same username fails on the user row, as before.)
+Allocation always finds a free slug and costs a constant number of queries, not
+one per taken suffix. One query reads every slug that can be a candidate of the
+base (the base itself and everything that starts with `base-`, whatever number
+of suffixes are taken), and the lowest free suffix is found in memory. The
+insert then runs in a savepoint. An insert that loses a race for that slug (a
+unique violation on `orgs_organizations.slug`) rules that candidate out for
+good, reads the candidates again, and tries the lowest one not ruled out: every
+retry moves to a candidate not tried before, whether or not the new read shows
+the winner, so it holds under any isolation level, including the
+personal-organization hook's, which runs in the auth store's transaction. There
+is no attempt cap, so any number of concurrent creators of one base, such as a
+burst of signups with non-Latin usernames (all base `org`), all succeed and take
+the lowest free suffixes between them. An explicit slug is never retried: losing
+the race for it is the 422 below. (The same username fails on the user row, as
+before.) `orgs.UniqueSlug` remains as the one-candidate-at-a-time helper for a
+caller whose own `taken` check is cheap; the store does not use it.
+
 A personal organization is named after the username (cut to 100 characters, the
 name limit) and its slug is derived from the username.
 
@@ -199,7 +215,7 @@ request is a 404; a demoted member's next request has the new role.
 | `orgs.RouteProvider` | `OrgRoutes(chi.Router, web.RuntimeServices)`. An app implementing it has its routes mounted inside `/o/{slug}`, after the middleware: `/books/` answers at `/o/{slug}/books/` and never at `/books/`. |
 | `orgs.Where(organization)` | `func(bun.QueryBuilder) bun.QueryBuilder` adding `<alias>.organization_id = ?`, for `ApplyQueryBuilder` on select, update and delete. |
 | `orgs.PersonalOrganizationHook()` | the `auth.UserCreatedHook` that creates the personal organization and owner membership inside the user-creation transaction. |
-| `orgs.NewStore(db)` | queries and writes: `OrganizationBySlug`, `OrganizationByID`, `PersonalOrganization`, `Membership`, `UserMemberships`, `Members`, `CountOwners`, `SlugTaken`, `AddMembership`, `CreateOrganization`, `RunInTx`. |
+| `orgs.NewStore(db)` | queries and writes: `OrganizationBySlug`, `OrganizationByID`, `PersonalOrganization`, `Membership`, `UserMemberships`, `Members`, `CountOwners`, `SlugTaken`, `AddMembership`, `CreateOrganization`, `RunInTx` (`READ COMMITTED` on PostgreSQL, see Transactions and locks). |
 | `orgs.NewHandlers(orgs.Config{...})` | the built-in pages. `Config`: `Store`, `Roles`, `SendInvitation`, optional `Home`, optional `Now`. |
 | `orgs.LastOrganizationID`, `RememberOrganization`, `ForgetOrganization` | the session's last-used organization. |
 | `orgs.Allowed`, `orgs.Permissions`, `orgs.ValidateRoles` | the permission decision and the declaration check. |
@@ -230,6 +246,17 @@ keeps the hooks. A hook must use only the `tx` it is given: SQLite allows one
 connection, so a query on the pool from inside the transaction would deadlock.
 A project that registers no hook inserts users exactly as before.
 
+On PostgreSQL that transaction is opened `READ COMMITTED` whatever the
+database's `default_transaction_isolation` is (S3f). A hook reads before the user
+row is committed (the personal-organization hook reads the taken slugs); under a
+`SERIALIZABLE` default two concurrent creations then fail with `40001`, which
+nothing inside the transaction can retry. SQLite takes no options. This holds
+when `InsertUser` opens the transaction, which is every creation the framework
+makes (signup, `createsuperuser`, `Manager.CreateUser`). A user created through a
+store from `auth.BunStore.RunInTx`, a transaction the application opened itself,
+is created in a savepoint of it and runs the hook at the isolation that
+transaction was opened with: the application chooses that one.
+
 ## Pages
 
 Every built-in page is a full HTML page rendered through `view.Render` with
@@ -244,7 +271,7 @@ title. Anonymous requests to organization routes get
 | Route | Behaviour |
 | --- | --- |
 | `GET /` | anonymous: 303 to `/accounts/login/`. Signed in: 303 to `/o/{slug}/` of the last-used organization if the user is still a member, otherwise of their personal organization. A user with no personal organization (created before organizations were enabled) is sent to `/orgs/`. |
-| `GET /orgs/` | title `Organizations`. One link per membership, ordered by organization name then slug, text the name, href `/o/{slug}/`, followed by the role; and a link `New organization` to `/orgs/new/`. |
+| `GET /orgs/` | title `Organizations`. One link per membership, ordered by organization name then slug, text the name, href `/o/{slug}/`, followed by the role; a link `New organization` to `/orgs/new/`; and a `Sign out` button (see Organization home). |
 
 ### Create
 
@@ -260,8 +287,12 @@ transaction and redirects to `/o/{slug}/`.
 `GET /o/{slug}/`: title and heading are the organization name. It shows the
 caller's role (`Your role: admin`) and links `Members`, `Settings` (only for
 callers holding `orgs.change_organization` or `orgs.delete_organization`) and
-`All organizations`. A project may replace the page with `Config.Home`; the
-replacement still runs behind the organization middleware.
+`All organizations`, and a `Sign out` button: a form posting to
+`/accounts/logout/` with the CSRF token (`view.ActionForm`), so a signed-in user
+always has a way out. The default home and `/orgs/` carry it. A project may
+replace the home page with `Config.Home`; the replacement still runs behind the
+organization middleware and is the project's to complete, so it carries no
+`Sign out` unless it adds one.
 
 ### Settings
 
@@ -302,9 +333,10 @@ and only their SHA-256 hash is stored.
 
 - `GET /o/{slug}/invitations/` needs `orgs.invite_member`. Title
   `Invitations`. Lists pending invitations (not accepted, not revoked, not
-  expired), newest first, each with a `Revoke` button, and a form with `email`
-  and `role` (`member` by default, `admin`, and `owner` only for owners). An
-  invitation is expired from the moment of its `expires_at`, not after it.
+  expired, and whose inviter could still issue them, see below), newest first,
+  each with a `Revoke` button, and a form with `email` and `role` (`member` by
+  default, `admin`, and `owner` only for owners). An invitation is expired from
+  the moment of its `expires_at`, not after it.
 - `POST /o/{slug}/invitations/` validates the form (422), refuses `owner` from a
   non-owner (403), revokes any pending invitation for the same organization and
   email (compared case-insensitively), creates a 32-byte random token
@@ -322,7 +354,8 @@ and only their SHA-256 hash is stored.
   accepted, revoked or expired) or that is not a UUID. Success sets `revoked_at`
   and redirects to the invitations page.
 - `GET /invitations/{token}/` (outside `/o/`): an unknown, revoked, accepted or
-  expired token is a 404 page, `This invitation is no longer valid.`. A valid
+  expired token, or one whose inviter could no longer issue it, is a 404 page,
+  `This invitation is no longer valid.`. A valid
   token for an anonymous visitor shows `Join {organization}` with login and
   signup links that carry `next=/invitations/{token}/`; for a signed-in user it
   shows the organization, the role and an `Accept invitation` form.
@@ -330,12 +363,72 @@ and only their SHA-256 hash is stored.
   is already a member keeps their membership and the invitation is marked
   accepted; otherwise the membership and the acceptance are written in one
   transaction. Two concurrent accepts create one membership and the second gets
-  404. Success redirects to `/o/{slug}/`.
+  404. Success redirects to `/o/{slug}/`. An accept racing the deletion of its
+  organization never answers 5xx: it gets the 404, or succeeds before the delete
+  and the delete succeeds (see Transactions and locks).
+
+**An invitation is usable only while its inviter could still issue it** (S26a).
+The check is made when the invitation is read, not when it is created: the
+pending list, the accept page and the accept POST all apply it, so they always
+agree. An invitation is treated as invalid (404 `This invitation is no longer
+valid.`, and absent from the pending list) when
+
+- its inviter is no longer a member of the organization (removed, or left),
+- its inviter no longer holds `orgs.invite_member` (demoted to `member`),
+- it is an `owner` invitation and its inviter is no longer an owner (an owner
+  demoted to `admin` can no longer vouch for an owner link, but an `admin` or
+  `member` link of theirs stays valid while they remain an admin), or
+- its `invited_by_id` is NULL, which is what deleting the inviter's user at the
+  database level leaves.
+
+The rule is `CanInviteWithRole(inviter's current role, invitation role)`, the
+rule that applied when the invitation was made. Nothing is written when an
+invitation becomes invalid, so it follows the inviter both ways: an inviter
+added back as an admin makes their still-pending links usable again. (A link
+that was revoked, or replaced by a newer invitation for the same email, stays
+revoked.) Creating an invitation still revokes every pending invitation for
+that email, whether or not its inviter is still valid.
+
+### Transactions and locks
+
+Every transaction `orgs.Store` opens (`RunInTx`, and through it creating an
+organization, the members writes, creating and accepting an invitation, and
+deleting an organization) runs `READ COMMITTED` on PostgreSQL whatever the
+database's `default_transaction_isolation` is (S3f). The locked read-then-write
+paths take the organization row's lock in one statement and read afterwards;
+each later statement then sees what the previous lock holder committed, which is
+what keeps an organization's last owner and an email's single pending invitation
+true. Under `REPEATABLE READ` the snapshot would predate the lock and under
+`SERIALIZABLE` the second writer would fail with `40001`. SQLite has one
+writer at a time and takes no options.
+
+One lock order holds everywhere (S26b): **the organization row first, then the
+rows that hang off it** (memberships, invitations). `DeleteOrganization`'s
+`DELETE` locks the organization and then cascades to its children, so every
+write that touches a child takes the organization lock before its first child
+row:
+
+| Write | Organization lock | Then |
+| --- | --- | --- |
+| change role, remove, leave | `FOR UPDATE` | membership rows |
+| create invitation | `FOR NO KEY UPDATE` | invitation rows |
+| accept invitation | `FOR SHARE` | invitation row, then the membership insert |
+| delete organization | the `DELETE` itself | cascade to memberships and invitations |
+| revoke invitation | none: one `UPDATE` of one invitation row, which holds nothing else while it waits | |
+| rename organization | the `UPDATE` itself, on the organization row; it touches no child row | |
+
+An accept racing a delete therefore waits for it and finds the organization
+gone (404), or finishes first and the delete waits for it; a revoke, a member
+removal, a leave, a role change or an invitation racing a delete likewise end in
+success or 404. The share lock an accept takes conflicts with the `FOR UPDATE`
+of the members writes, so the check that the inviter could still issue the
+invitation cannot race the inviter's removal.
 
 The pages sit on these `orgs.Store` methods, which an application can call too:
 `CreateInvitation` (returns the invitation and its raw token, once),
 `PendingInvitations`, `RevokeInvitation`, `InvitationByToken` and
-`AcceptInvitation` (one transaction; `ErrNotFound` for every unusable token).
+`AcceptInvitation` (one transaction; `ErrNotFound` for every unusable token,
+including one whose inviter could no longer issue it).
 `orgs.InvitationLifetime` is the 7 days. The token is hashed as the text that
 appears in the link, so a row is found by `SHA-256(token)` and the raw value is
 never compared.

@@ -49,7 +49,7 @@ func (handlers *Handlers) lifecycleList(response http.ResponseWriter, request *h
 	if len(items) > 0 {
 		components = append(components, view.List(items...))
 	}
-	components = append(components, view.Link("/orgs/new/", "New organization"))
+	components = append(components, view.Link("/orgs/new/", "New organization"), signOutForm(request))
 	renderOrgPage(response, request, "Organizations", 0, components...)
 }
 

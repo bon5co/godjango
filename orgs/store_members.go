@@ -152,7 +152,10 @@ func (store *Store) membersLocked(
 		// The lock is its own statement and comes first: everything below is
 		// read after it is held, so a concurrent change that committed before
 		// the lock was granted is visible (READ COMMITTED takes a fresh
-		// snapshot per statement).
+		// snapshot per statement, which RunInTx sets explicitly whatever the
+		// database default is, S3f). It is also the organization row first,
+		// before any membership or invitation row, the order DeleteOrganization
+		// and AcceptInvitation use (S26b).
 		query := tx.NewSelect().Model(&facts.Organization).Where("id = ?", organizationID)
 		if store.db.Dialect().Name() == dialect.PG {
 			query = query.For("UPDATE")

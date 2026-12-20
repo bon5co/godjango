@@ -81,8 +81,12 @@ func (store *Store) CreateInvitation(ctx context.Context, input NewInvitation) (
 		// Lock the organization row so two invitations for one email, made at
 		// the same moment, cannot both survive: the second waits here, then
 		// sees and revokes the first. SQLite has a single writer already. The
-		// lock is NO KEY UPDATE, which does not conflict with the FOR KEY SHARE
-		// a concurrent accept takes through the membership's foreign key.
+		// organization row is the first lock of every write that hangs off it
+		// (S26b): an accept takes it FOR SHARE, which waits for this NO KEY
+		// UPDATE, so a create and an accept of the link it replaces take turns
+		// instead of racing on the invitation row. Under READ COMMITTED, which
+		// RunInTx sets (S3f), the reads below see what the previous holder of
+		// the lock committed.
 		lock := tx.NewSelect().Model((*Organization)(nil)).Column("id").Where("id = ?", input.OrganizationID)
 		if store.db.Dialect().Name() == dialect.PG {
 			lock = lock.For("NO KEY UPDATE")
@@ -126,13 +130,18 @@ func (store *Store) CreateInvitation(ctx context.Context, input NewInvitation) (
 }
 
 // PendingInvitations lists the organization's invitations that are not
-// accepted, not revoked and not expired at now, newest first.
+// accepted, not revoked and not expired at now and whose inviter could still
+// issue them (S26a), newest first.
 func (store *Store) PendingInvitations(ctx context.Context, organizationID string, now time.Time) ([]PendingInvitation, error) {
-	var invitations []Invitation
-	err := store.db.NewSelect().Model(&invitations).
+	var candidates []Invitation
+	err := store.db.NewSelect().Model(&candidates).
 		Where("organization_id = ?", organizationID).
 		Where(invitationsPendingCondition, now.UTC()).
 		Scan(ctx)
+	if err != nil {
+		return nil, err
+	}
+	invitations, err := invitationsKeepIssuable(ctx, store.db, organizationID, candidates)
 	if err != nil {
 		return nil, err
 	}
@@ -200,27 +209,37 @@ func (store *Store) RevokeInvitation(ctx context.Context, organizationID, invita
 }
 
 // InvitationByToken returns the valid invitation the token belongs to, with
-// its organization. An unknown, revoked, accepted or expired token, and
-// anything that cannot be a token, is ErrNotFound: callers cannot tell those
-// apart, and neither can a visitor. The row is found by the hash of the token.
+// its organization. An unknown, revoked, accepted or expired token, a token
+// whose inviter could no longer issue it (S26a), and anything that cannot be a
+// token, is ErrNotFound: callers cannot tell those apart, and neither can a
+// visitor. The row is found by the hash of the token.
 func (store *Store) InvitationByToken(ctx context.Context, token string, now time.Time) (*InvitationDetail, error) {
 	if !invitationsTokenShape(token) {
 		return nil, ErrNotFound
 	}
-	return invitationsDetail(ctx, store.db, token, now.UTC(), false)
+	return invitationsDetail(ctx, store.db, token, now.UTC())
 }
 
-func invitationsDetail(ctx context.Context, idb bun.IDB, token string, now time.Time, accepted bool) (*InvitationDetail, error) {
+// invitationsDetail is the pending invitation the token belongs to, with its
+// organization, or ErrNotFound when there is none or its inviter could no
+// longer issue it.
+func invitationsDetail(ctx context.Context, idb bun.IDB, token string, now time.Time) (*InvitationDetail, error) {
 	invitation := new(Invitation)
-	query := idb.NewSelect().Model(invitation).Where("token_hash = ?", invitationsHashToken(token))
-	if !accepted {
-		query = query.Where(invitationsPendingCondition, now)
-	}
+	query := idb.NewSelect().Model(invitation).
+		Where("token_hash = ?", invitationsHashToken(token)).
+		Where(invitationsPendingCondition, now)
 	if err := query.Scan(ctx); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
+	}
+	issuable, err := invitationsKeepIssuable(ctx, idb, invitation.OrganizationID, []Invitation{*invitation})
+	if err != nil {
+		return nil, err
+	}
+	if len(issuable) == 0 {
+		return nil, ErrNotFound
 	}
 	organization, err := organizationWhere(ctx, idb, "id = ?", invitation.OrganizationID)
 	if err != nil {
@@ -236,10 +255,20 @@ func invitationsDetail(ctx context.Context, idb bun.IDB, token string, now time.
 // invitation is still marked accepted and nothing else changes. It returns the
 // organization.
 //
+// Lock order (S26b): the organization row first (FOR SHARE on PostgreSQL),
+// then the invitation row, as DeleteOrganization and every members write do:
+// they lock the organization before anything that hangs off it. An accept
+// racing the deletion of its organization therefore waits for it and finds the
+// organization gone (ErrNotFound), or finishes first and the delete waits for
+// it. The share lock conflicts with the FOR UPDATE a members write takes, so
+// the check that the inviter could still issue the invitation (S26a) cannot
+// race a removal of the inviter.
+//
 // The claim is a single conditional UPDATE, so two accepts of one token at the
 // same moment cannot both succeed: the second finds the row already accepted
-// and gets ErrNotFound, as does any token that is unknown, revoked, accepted
-// or expired. A failure after the claim rolls the claim back with it.
+// and gets ErrNotFound, as does any token that is unknown, revoked, accepted,
+// expired or no longer issuable. A failure after the claim rolls the claim
+// back with it.
 func (store *Store) AcceptInvitation(ctx context.Context, token, userID string, now time.Time) (*Organization, error) {
 	if !invitationsTokenShape(token) {
 		return nil, ErrNotFound
@@ -247,6 +276,33 @@ func (store *Store) AcceptInvitation(ctx context.Context, token, userID string, 
 	now = now.UTC()
 	var organization *Organization
 	err := store.RunInTx(ctx, func(ctx context.Context, tx bun.IDB) error {
+		// Which organization the token is for, read without a lock: the
+		// invitation row only gains its organization at creation.
+		var organizationID string
+		if err := tx.NewSelect().Model((*Invitation)(nil)).Column("organization_id").
+			Where("token_hash = ?", invitationsHashToken(token)).
+			Scan(ctx, &organizationID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		lock := tx.NewSelect().Model((*Organization)(nil)).Column("id").Where("id = ?", organizationID)
+		if store.db.Dialect().Name() == dialect.PG {
+			lock = lock.For("SHARE")
+		}
+		var locked string
+		if err := lock.Scan(ctx, &locked); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		// Everything below is read after the lock is held.
+		detail, err := invitationsDetail(ctx, tx, token, now)
+		if err != nil {
+			return err
+		}
 		claimed, err := tx.NewUpdate().Model((*Invitation)(nil)).
 			Set("accepted_at = ?", now).
 			Set("accepted_by_id = ?", userID).
@@ -257,10 +313,6 @@ func (store *Store) AcceptInvitation(ctx context.Context, token, userID string, 
 			return err
 		}
 		if err := invitationsRequireOneRow(claimed); err != nil {
-			return err
-		}
-		detail, err := invitationsDetail(ctx, tx, token, now, true)
-		if err != nil {
 			return err
 		}
 		if _, err := tx.NewInsert().Model(&Membership{
@@ -278,6 +330,50 @@ func (store *Store) AcceptInvitation(ctx context.Context, token, userID string, 
 		return nil, err
 	}
 	return organization, nil
+}
+
+// invitationsKeepIssuable returns the invitations of the organization whose
+// inviter could still issue them (S26a), in their order. An invitation is
+// issuable while its inviter is still a member of the organization, holds
+// orgs.invite_member and, for an owner invitation, is still an owner
+// (CanInviteWithRole, the rule that applied when it was created), and it is
+// not issuable when its inviter is unknown (invited_by_id NULL, which is what
+// deleting the inviter's user does). One query reads the inviters' roles.
+func invitationsKeepIssuable(ctx context.Context, idb bun.IDB, organizationID string, invitations []Invitation) ([]Invitation, error) {
+	var inviterIDs []string
+	for _, invitation := range invitations {
+		if invitation.InvitedByID != nil {
+			inviterIDs = append(inviterIDs, *invitation.InvitedByID)
+		}
+	}
+	roles := map[string]Role{}
+	if len(inviterIDs) > 0 {
+		var rows []struct {
+			UserID string `bun:"user_id"`
+			Role   Role   `bun:"role"`
+		}
+		if err := idb.NewSelect().TableExpr("orgs_memberships").
+			ColumnExpr("user_id, role").
+			Where("organization_id = ?", organizationID).
+			Where("user_id IN (?)", bun.In(inviterIDs)).
+			Scan(ctx, &rows); err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			roles[row.UserID] = row.Role
+		}
+	}
+	kept := make([]Invitation, 0, len(invitations))
+	for _, invitation := range invitations {
+		if invitation.InvitedByID == nil {
+			continue
+		}
+		inviterRole, member := roles[*invitation.InvitedByID]
+		if member && CanInviteWithRole(inviterRole, invitation.Role) == nil {
+			kept = append(kept, invitation)
+		}
+	}
+	return kept, nil
 }
 
 // invitationsRequireOneRow turns an UPDATE that touched no row into ErrNotFound.
