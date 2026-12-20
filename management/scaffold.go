@@ -21,6 +21,12 @@ type Scaffolder struct {
 	// FrameworkReplace is intended for framework development and tests. Normal
 	// generated projects pin FrameworkVersion without a replace directive.
 	FrameworkReplace string
+	// Orgs generates a project with organizations: the marker records
+	// orgs=true, the app registry lists orgs.App, and the generated server and
+	// services wire the personal-organization hook, the organization routes and
+	// the invitation sender.
+	// RULING(Handler 2026-12-20): godjango startproject chooses whether a project has organizations.
+	Orgs bool
 }
 
 func (scaffolder Scaffolder) StartProject(ctx context.Context, parent, name string) (root string, resultErr error) {
@@ -80,7 +86,7 @@ func (scaffolder Scaffolder) StartProject(ctx context.Context, parent, name stri
 			"module=%s\nframework=github.com/bon5co/godjango@%s\n",
 			name,
 			scaffolder.FrameworkVersion,
-		),
+		) + orgsMarkerLine(scaffolder.Orgs),
 		"go.mod": goMod,
 		"cmd/manage/main.go": fmt.Sprintf(`package main
 
@@ -124,9 +130,11 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+ORGS_SERVER_STD_IMPORTS
 
 	"github.com/bon5co/godjango/auth"
 	"github.com/bon5co/godjango/database"
+ORGS_SERVER_IMPORT
 	"github.com/bon5co/godjango/web"
 	configuredproject "PROJECT_MODULE/internal/project"
 )
@@ -152,7 +160,8 @@ func main() {
 	if err != nil {
 		exit(err)
 	}
-	store := auth.NewBunStore(db)
+ORGS_SERVER_CHECK
+	store := auth.NewBunStore(db AUTH_STORE_OPTIONS)
 	manager := auth.NewManager(store, auth.NewPasswordHasher())
 	sessionStore, err := web.NewSessionStore(store)
 	if err != nil {
@@ -171,7 +180,7 @@ func main() {
 	}
 	sessionSecret := derive(settings.SessionSecret.Reveal(), "session")
 	resetSecret := derive(settings.SessionSecret.Reveal(), "password-reset")
-	router, err := web.NewRouter(web.RouterConfig{
+	routerConfig := web.RouterConfig{
 		Project: configured,
 		Services: web.RuntimeServices{
 			Database: db,
@@ -188,7 +197,8 @@ func main() {
 			Users: manager,
 			SessionSecret: sessionSecret,
 		}),
-	})
+	}
+	router, err := web.NewRouter(routerConfig)
 	if err != nil {
 		exit(err)
 	}
@@ -207,6 +217,7 @@ func main() {
 		exit(err)
 	}
 	authHandlers.Routes(router)
+ORGS_SERVER_ROUTES
 	handler := http.NewServeMux()
 	handler.HandleFunc("GET /healthz", func(response http.ResponseWriter, _ *http.Request) {
 		response.WriteHeader(http.StatusNoContent)
@@ -246,6 +257,7 @@ func exit(err error) {
 		"internal/project/services.go": generatedServicesSource,
 	}
 	for fileName, content := range files {
+		content = applyOrgsTemplate(content, scaffolder.Orgs)
 		if scaffolder.Database == "sqlite" {
 			content = strings.ReplaceAll(content, "database.DefaultConfig(", "database.DefaultSQLiteConfig(")
 			content = strings.ReplaceAll(content, "management.RunDatabaseShell(ctx,", `management.RunDatabaseShellForDriver(ctx, "sqlite",`)
@@ -267,7 +279,7 @@ func exit(err error) {
 			return "", err
 		}
 	}
-	if err := writeAppRegistry(root, name, nil); err != nil {
+	if err := writeAppRegistry(root, name, nil, scaffolder.Orgs); err != nil {
 		return "", err
 	}
 	if err := runGoModTidy(ctx, root); err != nil {
@@ -375,14 +387,16 @@ func Commands(services management.ProjectServices) []management.Command {
 	if err != nil {
 		return err
 	}
-	if err := writeAppRegistry(projectRoot, module, apps); err != nil {
+	// The generated cmd/manage passes a zero Scaffolder, so whether this
+	// project has organizations is read from the marker startproject wrote.
+	if err := writeAppRegistry(projectRoot, module, apps, projectUsesOrgs(projectRoot)); err != nil {
 		return err
 	}
 	cleanup = false
 	return nil
 }
 
-func writeAppRegistry(root, module string, apps []string) error {
+func writeAppRegistry(root, module string, apps []string, withOrgs bool) error {
 	sort.Strings(apps)
 	var imports strings.Builder
 	var values strings.Builder
@@ -392,19 +406,26 @@ func writeAppRegistry(root, module string, apps []string) error {
 		_, _ = fmt.Fprintf(&values, "\t\t%s.New(),\n", app)
 		_, _ = fmt.Fprintf(&commands, "\tregistered = append(registered, %s.Commands(services)...)\n", app)
 	}
+	// Order is part of the contract: auth first, then orgs, then the
+	// project's own apps.
+	frameworkImports := ""
+	frameworkApps := "\t\tauth.App,\n"
+	if withOrgs {
+		frameworkImports = "\t\"github.com/bon5co/godjango/orgs\"\n"
+		frameworkApps += "\t\torgs.App,\n"
+	}
 	source := fmt.Sprintf(`package project
 
 import (
 	"github.com/bon5co/godjango/auth"
-	gdproject "github.com/bon5co/godjango/project"
+%s	gdproject "github.com/bon5co/godjango/project"
 %s)
 
 func Apps() []gdproject.App {
 	return []gdproject.App{
-		auth.App,
-%s	}
+%s%s	}
 }
-`, imports.String(), values.String())
+`, frameworkImports, imports.String(), frameworkApps, values.String())
 	formatted, err := format.Source([]byte(source))
 	if err != nil {
 		return err
@@ -524,6 +545,7 @@ import (
 
 	"github.com/bon5co/godjango/env"
 	"github.com/bon5co/godjango/management"
+ORGS_SETTINGS_IMPORT
 	gdproject "github.com/bon5co/godjango/project"
 	"github.com/bon5co/godjango/web"
 )
@@ -635,6 +657,7 @@ func (Settings) Validate() error { return nil }
 func Configure() (*gdproject.Project, error) {
 	return gdproject.New(Settings{}, Apps()...)
 }
+ORGS_SETTINGS_FUNCS
 
 // DatabaseSettings are what a database-only management command needs.
 type DatabaseSettings struct {
@@ -705,11 +728,13 @@ import (
 	"github.com/bon5co/godjango/database"
 	"github.com/bon5co/godjango/management"
 	"github.com/bon5co/godjango/migrations"
+ORGS_SERVICES_IMPORT
 )
 
 func Services() management.ProjectServices {
 	return management.ProjectServices{
 		Migrations: openMigrations,
+		Auth: openAuth,
 		Users: openUsers,
 		Database: func(
 			ctx context.Context,
@@ -782,14 +807,29 @@ func openMigrations(
 	return runner, db.Close, nil
 }
 
-func openUsers(
+// openAuth builds the project's user manager over its own connection pool; the
+// caller closes the pool with the returned function. Every place this project
+// builds an auth store is here or in cmd/server, so a user created by a
+// management command or by an app command gets exactly what a user created by
+// the server gets.
+func openAuth(
 	ctx context.Context,
-) (management.UserManager, func() error, error) {
+) (*auth.Manager, func() error, error) {
 	db, err := openDatabase(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	manager := auth.NewManager(auth.NewBunStore(db), auth.NewPasswordHasher())
+	manager := auth.NewManager(auth.NewBunStore(db AUTH_STORE_OPTIONS), auth.NewPasswordHasher())
 	return manager, db.Close, nil
+}
+
+func openUsers(
+	ctx context.Context,
+) (management.UserManager, func() error, error) {
+	manager, cleanup, err := openAuth(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return manager, cleanup, nil
 }
 `

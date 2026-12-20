@@ -53,20 +53,36 @@ func ExecuteGlobal(ctx context.Context, args []string, options GlobalOptions, st
 	}
 	if args[0] == "startproject" {
 		databaseName := "postgres"
-		if len(args) == 4 && args[1] == "--db" {
-			databaseName = args[2]
-			args = []string{args[0], args[3]}
+		withOrgs := false
+		var names []string
+		// The flags may come in either order, before or after the name.
+		valid := true
+		for position := 1; position < len(args); position++ {
+			switch args[position] {
+			case "--db":
+				if position+1 >= len(args) {
+					valid = false
+					break
+				}
+				position++
+				databaseName = args[position]
+			case "--orgs":
+				withOrgs = true
+			default:
+				names = append(names, args[position])
+			}
 		}
-		if len(args) != 2 || (databaseName != "postgres" && databaseName != "sqlite") {
-			_, _ = fmt.Fprintln(streams.Err, "usage: godjango startproject [--db postgres|sqlite] <name>")
+		if !valid || len(names) != 1 || (databaseName != "postgres" && databaseName != "sqlite") {
+			_, _ = fmt.Fprintln(streams.Err, startProjectUsage)
 			return ExitUsage
 		}
 		scaffolder := Scaffolder{
 			FrameworkVersion: options.Version,
 			FrameworkReplace: options.FrameworkReplace,
 			Database:         databaseName,
+			Orgs:             withOrgs,
 		}
-		root, err := scaffolder.StartProject(ctx, workingDirectory, args[1])
+		root, err := scaffolder.StartProject(ctx, workingDirectory, names[0])
 		if err != nil {
 			_, _ = fmt.Fprintln(streams.Err, err)
 			return ExitFailure
@@ -207,14 +223,19 @@ func (streams Streams) withDefaults() Streams {
 	return streams
 }
 
+const startProjectUsage = "usage: godjango startproject [--db postgres|sqlite] [--orgs] <name>"
+
 const globalHelp = `GoDjangGo management utility
 
 Usage:
-  godjango startproject [--db postgres|sqlite] <name>
+  godjango startproject [--db postgres|sqlite] [--orgs] <name>
   godjango <project-command> [arguments]
 
 Global commands:
   startproject       Create a GoDjangGo project
+                     --db postgres|sqlite  database the project uses (default postgres)
+                     --orgs                add organizations: a personal organization per
+                                           user, /o/{slug}/ pages, roles and invitations
   version            Print the installed version
 
 Project commands:
