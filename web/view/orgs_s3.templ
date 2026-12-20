@@ -1,0 +1,47 @@
+package view
+
+// MemberTable renders a table of an organization's members: username, email,
+// role, joined date and the controls the viewer may use. The Members page
+// builds it from the member list.
+templ MemberTable(data MemberTableData) {
+	<table class="gd-table gd-member-table">
+		<thead>
+			<tr>
+				<th scope="col">Username</th>
+				<th scope="col">Email</th>
+				<th scope="col">Role</th>
+				<th scope="col">Joined</th>
+				<th scope="col">Actions</th>
+			</tr>
+		</thead>
+		<tbody>
+			for _, row := range data.Rows {
+				<tr data-testid={ row.TestID }>
+					<th scope="row">{ row.Username }</th>
+					<td>{ row.Email }</td>
+					<td>{ row.Role }</td>
+					<td>{ row.Joined }</td>
+					<td>
+						for _, action := range row.Actions {
+							@action
+						}
+					</td>
+				</tr>
+			}
+		</tbody>
+	</table>
+}
+
+// MemberRoleForm is a form whose only controls are one role select and one
+// button. It posts like a plain browser form and carries the CSRF token.
+templ MemberRoleForm(data MemberRoleFormData) {
+	<form class="gd-action-form" action={ data.Action } method="post">
+		<input type="hidden" name="csrf_token" value={ data.CSRFToken }/>
+		<select name={ data.Field } aria-label={ data.Label }>
+			for _, option := range data.Options {
+				<option value={ option.Value } selected?={ option.Selected }>{ option.Label }</option>
+			}
+		</select>
+		<button type="submit">{ data.SubmitLabel }</button>
+	</form>
+}
