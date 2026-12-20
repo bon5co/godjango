@@ -59,6 +59,14 @@ to plug in real delivery. The function receives an `orgs.InvitationMessage`
 (`Organization`, `Email`, `Role`, `InvitedBy`, `URL`); `URL` is the path, so a
 real sender prefixes the public origin.
 
+This log line is the one place the raw token is ever written to a log, on
+purpose: with no mail configured, the log is the delivery channel, so the person
+running the server reads the link there. Treat the server log as holding live
+invitation links (anyone who reads one can accept that invitation) until it is
+used, revoked or expired. A real sender replaces this function and should not
+log the URL. Nothing else logs the token: not the invitation handlers, not the
+failure path below, not the pages.
+
 ## Data model
 
 One migration, `20261220120000_orgs`, for PostgreSQL and SQLite. All columns are
@@ -295,16 +303,24 @@ and only their SHA-256 hash is stored.
 - `GET /o/{slug}/invitations/` needs `orgs.invite_member`. Title
   `Invitations`. Lists pending invitations (not accepted, not revoked, not
   expired), newest first, each with a `Revoke` button, and a form with `email`
-  and `role` (`member` by default, `admin`, and `owner` only for owners).
+  and `role` (`member` by default, `admin`, and `owner` only for owners). An
+  invitation is expired from the moment of its `expires_at`, not after it.
 - `POST /o/{slug}/invitations/` validates the form (422), refuses `owner` from a
   non-owner (403), revokes any pending invitation for the same organization and
   email (compared case-insensitively), creates a 32-byte random token
   (base64url, no padding), calls `SendInvitation`, and answers 201 with the
   accept link shown once, in an element marked `data-testid="invitation-link"`.
-  A `SendInvitation` error is logged and does not fail the request. The raw token
-  is never in the database, in logs, or on a later page view.
+  The email is trimmed, at most 254 characters; an omitted `role` means
+  `member`. A non-owner asking for `owner` is refused with 403 before the rest of
+  the form is judged. A `SendInvitation` error is logged (with the token redacted
+  from it) and does not fail the request. The raw token is never in the database
+  or on a later page view, and no log line written by the handlers holds it; the
+  only log line that does is the generated default sender's `invitation created`
+  (see Invitation delivery above).
 - `POST /o/{slug}/invitations/{id}/revoke/` needs `orgs.invite_member`; an id
-  from another organization is a 404.
+  from another organization is a 404, and so is one that is not pending (already
+  accepted, revoked or expired) or that is not a UUID. Success sets `revoked_at`
+  and redirects to the invitations page.
 - `GET /invitations/{token}/` (outside `/o/`): an unknown, revoked, accepted or
   expired token is a 404 page, `This invitation is no longer valid.`. A valid
   token for an anonymous visitor shows `Join {organization}` with login and
@@ -315,6 +331,14 @@ and only their SHA-256 hash is stored.
   accepted; otherwise the membership and the acceptance are written in one
   transaction. Two concurrent accepts create one membership and the second gets
   404. Success redirects to `/o/{slug}/`.
+
+The pages sit on these `orgs.Store` methods, which an application can call too:
+`CreateInvitation` (returns the invitation and its raw token, once),
+`PendingInvitations`, `RevokeInvitation`, `InvitationByToken` and
+`AcceptInvitation` (one transaction; `ErrNotFound` for every unusable token).
+`orgs.InvitationLifetime` is the 7 days. The token is hashed as the text that
+appears in the link, so a row is found by `SHA-256(token)` and the raw value is
+never compared.
 
 ## Testing with `orgstest`
 
