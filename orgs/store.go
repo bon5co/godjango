@@ -222,13 +222,15 @@ func (store *Store) AddMembership(ctx context.Context, organizationID, userID st
 	if !role.Valid() {
 		return fmt.Errorf("godjango orgs: invalid role %q", string(role))
 	}
-	_, err := store.db.NewInsert().Model(&Membership{
-		OrganizationID: organizationID,
-		UserID:         userID,
-		Role:           role,
-		CreatedAt:      store.now(),
-	}).Exec(ctx)
-	return err
+	return store.RunInTx(ctx, func(ctx context.Context, tx bun.IDB) error {
+		_, err := tx.NewInsert().Model(&Membership{
+			OrganizationID: organizationID,
+			UserID:         userID,
+			Role:           role,
+			CreatedAt:      store.now(),
+		}).Exec(ctx)
+		return err
+	})
 }
 
 // NewOrganization is what CreateOrganization needs.

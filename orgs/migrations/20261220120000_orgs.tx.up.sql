@@ -6,6 +6,12 @@ CREATE TABLE orgs_organizations (
     created_at timestamptz NOT NULL
 );
 
+-- The slug allocation (S4a) looks up candidates by prefix: slug = 'base' OR
+-- slug LIKE 'base-%'. The UNIQUE index above (text_ops) serves a prefix LIKE only
+-- in a database whose collation is "C"; text_pattern_ops serves it whatever the
+-- collation, so allocating a slug never scans every organization.
+CREATE INDEX orgs_organizations_slug_pattern_idx ON orgs_organizations (slug text_pattern_ops);
+
 CREATE TABLE orgs_memberships (
     organization_id uuid NOT NULL REFERENCES orgs_organizations(id) ON DELETE CASCADE,
     user_id uuid NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,

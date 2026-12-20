@@ -78,6 +78,12 @@ typed; there is no JSON column.
 | `orgs_memberships` | `organization_id`, `user_id` (primary key together, both cascade), `role` (check: owner, admin, member), `created_at` |
 | `orgs_invitations` | `id`, `organization_id` (cascade), `email`, `role`, `token_hash` (unique, SHA-256 hex), `invited_by_id` (set null with the user), `created_at`, `expires_at`, `accepted_at`, `accepted_by_id` (set null with the user), `revoked_at` |
 
+On PostgreSQL `orgs_organizations` also has `orgs_organizations_slug_pattern_idx`,
+an index on `slug` with `text_pattern_ops`. The unique index on `slug` serves a
+prefix `LIKE` only in a database whose collation is `C`; this one serves the
+`slug = 'base' OR slug LIKE 'base-%'` lookup of slug allocation (S4a) whatever the
+collation, so allocating a slug never scans every organization.
+
 Deleting a user at the database level removes their personal organization and
 their memberships. The framework ships no user-deletion feature.
 
@@ -204,6 +210,15 @@ in order:
 Membership is read from the database on every request. A removed member's next
 request is a 404; a demoted member's next request has the new role.
 
+Recording the last-used organization makes a page view write the session row, so
+two requests of one session (two tabs, an htmx request the page fires) can write
+it at the same time. `web.SessionStore` saves and deletes a session in a
+transaction opened `READ COMMITTED` on PostgreSQL (through
+`auth.BunStore.RunInTx`), whatever the database's
+`default_transaction_isolation` is: the later write waits for the earlier one and
+applies, where `REPEATABLE READ` or `SERIALIZABLE` would fail it with `40001` and
+answer 500 for a page that rendered.
+
 ### Public API
 
 | Name | Purpose |
@@ -252,10 +267,12 @@ row is committed (the personal-organization hook reads the taken slugs); under a
 `SERIALIZABLE` default two concurrent creations then fail with `40001`, which
 nothing inside the transaction can retry. SQLite takes no options. This holds
 when `InsertUser` opens the transaction, which is every creation the framework
-makes (signup, `createsuperuser`, `Manager.CreateUser`). A user created through a
-store from `auth.BunStore.RunInTx`, a transaction the application opened itself,
-is created in a savepoint of it and runs the hook at the isolation that
-transaction was opened with: the application chooses that one.
+makes (signup, `createsuperuser`, `Manager.CreateUser`). It holds as well for a
+user created through the store `auth.BunStore.RunInTx` hands to its function: that
+transaction is opened `READ COMMITTED` on PostgreSQL by the same rule, and the
+creation inside it is a savepoint that inherits the isolation, so the hook runs at
+`READ COMMITTED` there too. `RunInTx` takes no options; an application does not
+choose another isolation for it.
 
 ## Pages
 
@@ -391,9 +408,10 @@ that email, whether or not its inviter is still valid.
 
 ### Transactions and locks
 
-Every transaction `orgs.Store` opens (`RunInTx`, and through it creating an
-organization, the members writes, creating and accepting an invitation, and
-deleting an organization) runs `READ COMMITTED` on PostgreSQL whatever the
+Every write `orgs.Store` makes goes through `RunInTx`, so there is no statement at the
+pool's default isolation: creating an organization, the members writes, creating,
+accepting and revoking an invitation, renaming and deleting an organization, and
+`AddMembership`. Every such transaction runs `READ COMMITTED` on PostgreSQL whatever the
 database's `default_transaction_isolation` is (S3f). The locked read-then-write
 paths take the organization row's lock in one statement and read afterwards;
 each later statement then sees what the previous lock holder committed, which is

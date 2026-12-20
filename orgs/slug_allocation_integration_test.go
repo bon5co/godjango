@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
 	"testing"
 
 	"github.com/bon5co/godjango/orgs/orgstest"
@@ -22,21 +21,26 @@ import (
 
 // withDefaultIsolation makes the test database's connections default to the
 // given transaction isolation, by the connection string (default is the
-// server's, READ COMMITTED here, and changes nothing).
+// server's, READ COMMITTED here). The parameter is replaced, never appended: a
+// connection string that already carries one (a run under a strict ambient
+// default) would otherwise keep its own and the test would not run at level.
 func withDefaultIsolation(t *testing.T, level string) {
 	t.Helper()
-	if level == "" {
-		return
-	}
 	base := os.Getenv("GODJANGO_TEST_DATABASE_URL")
 	if base == "" {
 		t.Fatal("GODJANGO_TEST_DATABASE_URL is required for integration tests")
 	}
-	separator := "?"
-	if strings.Contains(base, "?") {
-		separator = "&"
+	parsed, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Setenv("GODJANGO_TEST_DATABASE_URL", base+separator+"default_transaction_isolation="+url.QueryEscape(level))
+	query := parsed.Query()
+	query.Del("default_transaction_isolation")
+	if level != "" {
+		query.Set("default_transaction_isolation", level)
+	}
+	parsed.RawQuery = query.Encode()
+	t.Setenv("GODJANGO_TEST_DATABASE_URL", parsed.String())
 }
 
 // defaultIsolations are the database defaults every PostgreSQL test of S3f

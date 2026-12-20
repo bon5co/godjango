@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 
@@ -30,17 +29,24 @@ func TestConcurrentUserCreationSucceedsWhateverTheDatabaseDefaultIsolation(t *te
 			name = "server default"
 		}
 		t.Run(name, func(t *testing.T) {
-			if level != "" {
-				base := os.Getenv("GODJANGO_TEST_DATABASE_URL")
-				if base == "" {
-					t.Fatal("GODJANGO_TEST_DATABASE_URL is required for integration tests")
-				}
-				separator := "?"
-				if strings.Contains(base, "?") {
-					separator = "&"
-				}
-				t.Setenv("GODJANGO_TEST_DATABASE_URL", base+separator+"default_transaction_isolation="+url.QueryEscape(level))
+			// Replace the parameter, never append: a connection string that
+			// already carries one (a run under a strict ambient default) would
+			// otherwise keep its own and this subtest would not run at level.
+			base := os.Getenv("GODJANGO_TEST_DATABASE_URL")
+			if base == "" {
+				t.Fatal("GODJANGO_TEST_DATABASE_URL is required for integration tests")
 			}
+			parsed, err := url.Parse(base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			query := parsed.Query()
+			query.Del("default_transaction_isolation")
+			if level != "" {
+				query.Set("default_transaction_isolation", level)
+			}
+			parsed.RawQuery = query.Encode()
+			t.Setenv("GODJANGO_TEST_DATABASE_URL", parsed.String())
 			db := testdb.Postgres(t, auth.App)
 			var got string
 			if err := db.Bun().NewRaw("SHOW default_transaction_isolation").Scan(context.Background(), &got); err != nil {
