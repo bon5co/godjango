@@ -351,6 +351,14 @@ Successful POSTs redirect 303 (HTMX: `HX-Redirect` + 204). Each page has an
   It sits in the generated server main next to `SendReset`, with a comment
   saying where to plug real delivery.
 
+### 8.7 Public configuration names (fixed by the foundation)
+
+- `orgs.NewHandlers(orgs.Config) (*orgs.Handlers, error)`.
+- `orgs.Config{Store *orgs.Store; Roles orgs.RolePermissions; SendInvitation func(context.Context, orgs.InvitationMessage) error; Home http.Handler; Now func() time.Time}`.
+  `Home` replaces the S15 page; `SendInvitation` replaces delivery (S23, S27).
+- `orgs.InvitationMessage{Organization orgs.Organization; Email string; Role orgs.Role; InvitedBy *auth.User; URL string}`.
+- `auth.NewBunStore(db *database.DB, options ...auth.StoreOption)`, `auth.WithUserCreatedHook(auth.UserCreatedHook) auth.StoreOption` (options accumulate), `orgs.PersonalOrganizationHook() auth.UserCreatedHook`.
+
 ## 9. Project generation
 
 - **S28** `godjango startproject [--db postgres|sqlite] [--orgs] <name>`. Usage
