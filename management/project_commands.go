@@ -28,7 +28,13 @@ type UserManager interface {
 }
 
 type ProjectServices struct {
-	Migrations    func(context.Context) (MigrationManager, func() error, error)
+	Migrations func(context.Context) (MigrationManager, func() error, error)
+	// Auth opens the project's user manager for custom commands, built over
+	// the same store the server uses, so a user an app command creates gets
+	// everything a user created by the server gets (a personal organization,
+	// in a project with organizations). The returned closer must run before
+	// the command returns.
+	Auth          func(context.Context) (*auth.Manager, func() error, error)
 	Users         func(context.Context) (UserManager, func() error, error)
 	RunServer     func(context.Context, []string, Streams) error
 	DatabaseShell func(context.Context, []string, Streams) error
