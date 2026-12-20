@@ -18,6 +18,7 @@ func invitationsRenderGone(response http.ResponseWriter, request *http.Request) 
 	renderOrgPage(
 		response, request, "Invitation unavailable", http.StatusNotFound,
 		view.Paragraph(invitationsGone),
+		view.Paragraph("Ask the person who invited you to send a new link."),
 		view.Link("/", "Home"),
 	)
 }
@@ -44,9 +45,8 @@ func (handlers *Handlers) invitationsShow(response http.ResponseWriter, request 
 	if _, signedIn := web.CurrentUser(request); !signedIn {
 		renderOrgPage(response, request, title, 0,
 			summary,
-			view.Paragraph("Log in or sign up to accept it."),
 			view.List(
-				view.Link("/accounts/login/?next="+path, "Log in"),
+				view.Link("/accounts/login/?next="+path, "Sign in"),
 				view.Link("/accounts/signup/?next="+path, "Sign up"),
 			),
 		)

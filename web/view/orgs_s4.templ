@@ -57,8 +57,9 @@ templ InvitationForm(data InvitationFormData) {
 }
 
 // InvitationTable lists pending invitations: email, role, who invited, when it
-// expires, and a Revoke button. An organization with none shows a sentence
-// instead of an empty table.
+// expires, and a Revoke button whose accessible name carries the email, so a
+// screen reader can tell the buttons of a column apart. An organization with
+// none shows a sentence instead of an empty table.
 templ InvitationTable(data InvitationTableData) {
 	if len(data.Rows) == 0 {
 		<p>No pending invitations.</p>
@@ -81,7 +82,10 @@ templ InvitationTable(data InvitationTableData) {
 						<td>{ row.InvitedBy }</td>
 						<td>{ row.Expires }</td>
 						<td>
-							@ActionForm(row.Revoke)
+							<form class="gd-action-form" action={ row.Revoke.Action } method="post">
+								<input type="hidden" name="csrf_token" value={ row.Revoke.CSRFToken }/>
+								<button type="submit" aria-label={ row.Revoke.Label + " invitation for " + row.Email }>{ row.Revoke.Label }</button>
+							</form>
 						</td>
 					</tr>
 				}
@@ -94,7 +98,7 @@ templ InvitationTable(data InvitationTableData) {
 // token exists only in this one response, so the page says so.
 templ InvitationLink(url string) {
 	<div class="gd-invitation-link" role="status">
-		<p>Share this link with the person you invited. It is shown only once.</p>
+		<p>Copy this link now. It is shown only once.</p>
 		<p><a data-testid="invitation-link" href={ templ.URL(url) }>{ url }</a></p>
 	</div>
 }

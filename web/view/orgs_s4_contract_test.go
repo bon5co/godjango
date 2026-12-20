@@ -87,7 +87,8 @@ func TestInvitationTableListsEveryRowWithARevokeForm(t *testing.T) {
 		"<td>olive</td>",
 		"<td>2026-12-27</td>",
 		"action=\"/o/acme/invitations/1/revoke/\"",
-		"<button type=\"submit\">Revoke</button>",
+		"name=\"csrf_token\" value=\"t\"",
+		"<button type=\"submit\" aria-label=\"Revoke invitation for &lt;ana&gt;@example.com\">Revoke</button>",
 	} {
 		if !strings.Contains(html, fragment) {
 			t.Errorf("table %q does not contain %q", html, fragment)
@@ -112,7 +113,7 @@ func TestInvitationLinkMarksTheLinkAndEscapesIt(t *testing.T) {
 		"data-testid=\"invitation-link\"",
 		"href=\"/invitations/abc_-DEF/\"",
 		">/invitations/abc_-DEF/</a>",
-		"shown only once",
+		"Copy this link now. It is shown only once.",
 	} {
 		if !strings.Contains(html, fragment) {
 			t.Errorf("link %q does not contain %q", html, fragment)

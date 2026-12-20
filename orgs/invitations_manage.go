@@ -102,6 +102,7 @@ func (handlers *Handlers) invitationsRender(response http.ResponseWriter, reques
 			RoleErrors:  page.errors["role"],
 		}),
 		view.InvitationTable(view.InvitationTableData{Rows: rows}),
+		view.Link("/o/"+organization.Slug+"/", "Back to "+organization.Name),
 	)
 	renderOrgPage(response, request, "Invitations", page.status, components...)
 }

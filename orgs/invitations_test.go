@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -232,9 +233,26 @@ func invitationsCaptureLogs(t *testing.T) *invitationsLogs {
 	t.Helper()
 	logs := &invitationsLogs{}
 	previous := slog.Default()
+	writer, flags := log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	})
 	return logs
+}
+
+// TestInvitationsCaptureLogsRestoresLogging: slog.SetDefault with a custom
+// handler also points the standard log package at it and clears its flags, and
+// SetDefault with the old logger does not undo that, so the helper must.
+func TestInvitationsCaptureLogsRestoresLogging(t *testing.T) {
+	writer, flags := log.Writer(), log.Flags()
+	t.Run("capture", func(t *testing.T) { invitationsCaptureLogs(t) })
+	if log.Writer() != writer || log.Flags() != flags {
+		t.Errorf("after the capture, log writes to %v with flags %d, want %v and %d",
+			log.Writer(), log.Flags(), writer, flags)
+	}
 }
 
 func runInvitationsContract(t *testing.T, base ...orgstest.Option) {
@@ -331,6 +349,9 @@ func runInvitationsContract(t *testing.T, base ...orgstest.Option) {
 			if !strings.Contains(second, want) {
 				t.Errorf("row %q misses %q", second, want)
 			}
+		}
+		if back, ok := page.LinkNamed("Back to Acme"); !ok || back.Href != "/o/acme/" {
+			t.Errorf("the page has no way back to the organization: %+v", page.Links())
 		}
 		if !strings.Contains(page.ByTestID("invitation-c@example.com").Text(), "olive") {
 			t.Errorf("row c does not name its inviter: %q", page.ByTestID("invitation-c@example.com").Text())
@@ -785,6 +806,9 @@ func runInvitationsContract(t *testing.T, base ...orgstest.Option) {
 				if reference == "" {
 					reference = page.Text()
 				}
+				if !strings.Contains(page.Text(), "Ask the person who invited you to send a new link.") {
+					t.Errorf("GET %s as %s does not say what to do next: %q", name, who, page.Text())
+				}
 				if page.Text() != reference || page.Title() != "Invitation unavailable" || page.H1() != "Invitation unavailable" {
 					t.Errorf("GET %s as %s differs from the other dead pages: %q", name, who, page.Text())
 				}
@@ -834,7 +858,7 @@ func runInvitationsContract(t *testing.T, base ...orgstest.Option) {
 		if page.Contains("<Lab>") {
 			t.Error("the organization name is not escaped")
 		}
-		login, ok := page.LinkNamed("Log in")
+		login, ok := page.LinkNamed("Sign in")
 		signup, signupOK := page.LinkNamed("Sign up")
 		next := "?next=/invitations/" + token + "/"
 		if !ok || login.Href != "/accounts/login/"+next || !signupOK || signup.Href != "/accounts/signup/"+next {
@@ -866,8 +890,8 @@ func runInvitationsContract(t *testing.T, base ...orgstest.Option) {
 		if !ok || form.Method != "post" || form.Submit != "Accept invitation" || form.Values.Get("csrf_token") == "" {
 			t.Errorf("accept form = %+v, found %v", form, ok)
 		}
-		if _, found := page.LinkNamed("Log in"); found {
-			t.Error("a signed-in user is offered the login link")
+		if _, found := page.LinkNamed("Sign in"); found {
+			t.Error("a signed-in user is offered the sign-in link")
 		}
 		if bob.Get("/o/acme/").Status != http.StatusNotFound {
 			t.Error("viewing the invitation made bob a member")
