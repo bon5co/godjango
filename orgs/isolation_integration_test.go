@@ -23,6 +23,8 @@ package orgs_test
 import (
 	"context"
 	"net/url"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 
@@ -31,7 +33,15 @@ import (
 )
 
 func TestF3LastOwnerSurvivesWhenTheDatabaseDefaultsToRepeatableRead(t *testing.T) {
-	withDefaultIsolation(t, "repeatable read")
+	base := os.Getenv("GODJANGO_TEST_DATABASE_URL")
+	if base == "" {
+		t.Fatal("GODJANGO_TEST_DATABASE_URL is required for integration tests")
+	}
+	separator := "?"
+	if strings.Contains(base, "?") {
+		separator = "&"
+	}
+	t.Setenv("GODJANGO_TEST_DATABASE_URL", base+separator+"default_transaction_isolation=repeatable%20read")
 
 	env := orgstest.New(t, orgstest.Postgres())
 	olga, carl := env.NewUser("olga"), env.NewUser("carl")
