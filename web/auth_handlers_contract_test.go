@@ -21,6 +21,10 @@ type fakeAuthBackend struct {
 	users       map[string]*auth.User
 	passwords   map[string]string
 	resetEmails []ResetMessage
+	// createErr, when set, is what CreateUser returns instead of creating.
+	createErr error
+	// created records every CreateUser call, in order.
+	created []auth.CreateUserOptions
 }
 
 func (backend *fakeAuthBackend) Authenticate(

@@ -21,7 +21,7 @@ separate devices where stale-session behavior matters.
 
 Flows:
 
-1. Register a user; verify persisted normalized email and unusable staff flags.
+1. Sign up a user through `/accounts/signup/`; verify persisted normalized email and unusable staff flags.
 2. Log in with correct credentials; verify session rotation and authenticated UI.
 3. Reject wrong credentials without revealing whether the username exists.
 4. Log out; verify session data is flushed and protected routes redirect safely.
@@ -39,7 +39,7 @@ Coverage matrix:
 
 | Concern | Browser evidence | Persistence evidence |
 | --- | --- | --- |
-| registration | submitted form and authenticated home | normalized user row; non-staff flags |
+| signup | submitted form and authenticated home | normalized user row; non-staff flags |
 | validation | 422 HTMX swap, generic login error, focused invalid field | no unexpected user |
 | authentication | login, logout, protected navigation | rotated/flushed session rows |
 | passwords | change and one-use reset links | new hash; old hash rejected |

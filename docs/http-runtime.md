@@ -226,6 +226,7 @@ change rotate both session and CSRF secrets.
 The built-in routes provide:
 
 - login with generic credential errors and safe redirect validation;
+- signup (see [Signup](#signup));
 - POST-only, CSRF-protected logout;
 - authenticated password change with old-password verification;
 - password-reset request with identical public behavior for present and absent
@@ -250,6 +251,49 @@ stable field/non-field errors, and defensive copies.
 Generated projects must replace the default password-reset sender, which
 returns a configuration error. Delivery failures are logged internally while
 the public reset response remains enumeration-safe.
+
+## Signup
+
+Every generated project serves `GET` and `POST /accounts/signup/` from
+`web.AuthHandlers.Routes`, next to login. The page is titled `Sign up` and
+has the fields `username` (Username), `email` (Email address), `password1`
+(Password), `password2` (Confirm password) and a hidden `next`, with the
+submit label `Sign up`.
+
+A valid POST creates an active, non-staff, non-superuser user through
+`auth.Manager.CreateUser`, signs the user in exactly as login does (the session
+is cycled, so the pre-login session id is never reused) and redirects `303` to
+`next` when `web.IsSafeRedirect` accepts it, otherwise to `/`. An HTMX request
+gets `204` with `HX-Redirect` instead. A signed-in visitor who requests the
+page, or posts to it, is redirected `303` to `/` and no user is created.
+
+Invalid input re-renders the form with `422` and keeps the entered username and
+email; a password is never written back into the page.
+
+| Rule | Message (on the field named) |
+| --- | --- |
+| any field empty or blank | `This field is required.` (that field) |
+| username over 150 characters, or a character outside letters, digits and `@ . + - _` (Unicode letters and digits are allowed, as in Django's `UnicodeUsernameValidator`) | `Enter a valid username: letters, digits and @/./+/-/_ only.` (`username`) |
+| username already exists, compared after NFKC normalisation | `A user with that username already exists.` (`username`) |
+| email not a plain address | `Enter a valid email address.` (`email`) |
+| password shorter than 8 characters | `Ensure this value has at least 8 characters.` (`password1`) |
+| the two passwords differ | `The two password fields did not match.` (`password2`) |
+
+The username is trimmed and NFKC-normalised before it is checked and stored.
+Uniqueness is decided by the database, not by a lookup beforehand, so two
+simultaneous signups for one name cannot both succeed: the loser's unique
+violation, which `auth.Manager.CreateUser` returns from the store, is
+recognised on PostgreSQL (SQLSTATE `23505` on the username constraint) and
+SQLite (`UNIQUE constraint failed: auth_users.username`) and shown as the
+duplicate-username message. A custom `web.AuthBackend` may return
+`web.ErrUsernameTaken` for the same effect; any other `CreateUser` error is a
+`500`, never a validation message.
+
+`web.AuthBackend` gained `CreateUser(context.Context, auth.CreateUserOptions)
+(*auth.User, error)`, which `*auth.Manager` already provides. CSRF applies to
+the POST like every other form. The login page links to
+`/accounts/signup/` and the signup page links to `/accounts/login/`; both
+links carry `?next=` (URL-escaped) when a `next` is present.
 
 ## Server lifecycle
 
