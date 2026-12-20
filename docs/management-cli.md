@@ -11,6 +11,29 @@ GoDjangGo module version therefore owns command behavior. Applications and
 custom commands are registered in Go source; there is no package scanning,
 runtime plugin loading, or hidden `init` registration.
 
+## Creating a project
+
+```bash
+godjango startproject bookshelf                     # PostgreSQL, DATABASE_URL required
+godjango startproject --db sqlite bookshelf         # SQLite in ./db.sqlite
+godjango startproject --orgs bookshelf              # with organizations
+godjango startproject --db sqlite --orgs bookshelf  # flags may come in either order
+```
+
+`--db postgres|sqlite` picks the database (default `postgres`). `--orgs` adds
+organizations: every user gets a personal organization, and the project serves
+`/`, `/orgs/` and the `/o/{slug}/` pages. It records `orgs=true` in the
+`.godjango` marker, lists `orgs.App` after `auth.App` in
+`internal/project/apps.go`, and wires the hook, the routes and the invitation
+sender into the generated server. `godjango startapp` reads the marker and keeps
+`orgs.App` in the regenerated `apps.go`; in a project without `--orgs` it never
+adds it. The generated project, its files and the invitation sender are described
+in [organizations](organizations.md).
+
+Any other argument shape prints
+`usage: godjango startproject [--db postgres|sqlite] [--orgs] <name>` and exits
+with the usage status, creating nothing.
+
 ## Unit tests
 
 Run the project's ordinary Go unit suite from the project root or any nested

@@ -50,7 +50,11 @@ construction. There is no package scanning, Go plugin loading, or hidden
 `init()` registration.
 
 Optional capabilities use narrow interfaces owned by their subsystem.
-`project.CheckProvider` is the first example. The migration, HTTP, template,
+`project.CheckProvider` is the first example. An app whose checks depend on the
+project's settings implements `project.SettingsCheckProvider`
+(`SettingsChecks(Settings) []Check`) instead of or as well as `Checks()`;
+`Project.Check` passes it the settings the project was built with. The
+organizations app uses it to validate the roles a project declares. The migration, HTTP, template,
 permission, and management-command packages will define their own provider
 interfaces when those packages land; the core registry does not predeclare
 generic placeholders for them.

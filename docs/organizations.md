@@ -1,0 +1,344 @@
+# Organizations
+
+GoDjangGo ships an optional organizations app, `orgs`. A project with
+organizations gives every user a personal organization, lets users create more,
+invite people into them, and scopes application data to the organization named
+in the URL. A project chooses at creation time:
+
+```bash
+godjango startproject --orgs bookshelf
+godjango startproject --db sqlite --orgs bookshelf
+```
+
+A project without `--orgs` carries no trace of any of this: no tables, no
+routes, no registered app. `/accounts/signup/` works in both kinds of project.
+
+Rulings behind the design:
+
+- The current organization comes from the URL: `/o/{slug}/...`. There is no
+  hidden "active organization" state.
+- Roles are fixed: `owner`, `admin`, `member`. Each has a permission set, and
+  the project adds its own permissions to each role.
+- Every user always has a personal organization. No setting turns this off.
+- Membership is the only way into an organization. `is_superuser`, `is_staff`
+  and global `auth` permissions grant nothing inside `/o/{slug}/`.
+- Slugs are immutable after creation, so there are no old-URL redirects.
+
+## What `--orgs` generates
+
+| File | What changes |
+| --- | --- |
+| `.godjango` | gains the line `orgs=true`. `startapp` reads it. |
+| `internal/project/apps.go` | lists `auth.App`, then `orgs.App`, then the project's apps. `startapp` keeps this order when it regenerates the file. |
+| `internal/project/settings.go` | gains `func OrganizationRoles() orgs.RolePermissions` (empty sets, with a comment on cumulative roles) and `func (Settings) OrganizationRoles()`, which lets `godjango check` read the declaration. |
+| `cmd/server/main.go` | builds the auth store with `auth.WithUserCreatedHook(orgs.PersonalOrganizationHook())`, calls `configured.Check` before listening, builds `orgs.NewHandlers` and calls `Routes`. |
+| `internal/project/services.go` | builds its auth store with the same hook (`openAuth`, used by `createsuperuser`, `changepassword` and app commands). |
+
+Every place the generated project builds an auth store carries the hook, so each
+new user gets exactly one personal organization whether it was created by the
+signup page, `godjango createsuperuser`, or an app calling
+`RuntimeServices.Users.CreateUser`. App commands that create users take the
+manager from `management.ProjectServices.Auth`, which is built over the same
+hooked store.
+
+A project without `--orgs` does not register `/`; the framework only owns that
+route when organizations are on.
+
+### Invitation delivery
+
+The generated server's `SendInvitation` writes the accept link to the log and
+returns nil, so invitations work locally without mail:
+
+```text
+INFO invitation created organization=acme email=ana@example.com url=/invitations/<token>/
+```
+
+It sits in `cmd/server/main.go` next to `SendReset`, with a comment saying where
+to plug in real delivery. The function receives an `orgs.InvitationMessage`
+(`Organization`, `Email`, `Role`, `InvitedBy`, `URL`); `URL` is the path, so a
+real sender prefixes the public origin.
+
+## Data model
+
+One migration, `20261220120000_orgs`, for PostgreSQL and SQLite. All columns are
+typed; there is no JSON column.
+
+| Table | Columns |
+| --- | --- |
+| `orgs_organizations` | `id`, `name` (1..100), `slug` (unique), `personal_user_id` (nullable, unique, references the user, cascade), `created_at` |
+| `orgs_memberships` | `organization_id`, `user_id` (primary key together, both cascade), `role` (check: owner, admin, member), `created_at` |
+| `orgs_invitations` | `id`, `organization_id` (cascade), `email`, `role`, `token_hash` (unique, SHA-256 hex), `invited_by_id` (set null with the user), `created_at`, `expires_at`, `accepted_at`, `accepted_by_id` (set null with the user), `revoked_at` |
+
+Deleting a user at the database level removes their personal organization and
+their memberships. The framework ships no user-deletion feature.
+
+## Roles and permissions
+
+Permissions use `auth.Permission` in `"app.codename"` form. The built-in ones
+are fixed:
+
+| Permission | member | admin | owner |
+| --- | --- | --- | --- |
+| `orgs.view_organization` | yes | yes | yes |
+| `orgs.view_member` | yes | yes | yes |
+| `orgs.change_organization` (rename) | | yes | yes |
+| `orgs.invite_member` | | yes | yes |
+| `orgs.remove_member` | | yes | yes |
+| `orgs.change_member_role` | | | yes |
+| `orgs.delete_organization` | | | yes |
+
+A project adds its own permissions per role in `settings.go`:
+
+```go
+func OrganizationRoles() orgs.RolePermissions {
+	return orgs.RolePermissions{
+		Member: []auth.Permission{"books.view_book"},
+		Admin:  []auth.Permission{"books.change_book"},
+		Owner:  []auth.Permission{"books.delete_book"},
+	}
+}
+```
+
+Sets are cumulative: an admin has every member permission, an owner every admin
+permission, so list a permission once, at the lowest role that should have it.
+An entry that is not `app.codename`, or that uses the reserved `orgs.` label,
+fails `godjango check` (it is reported as `orgs.roles`, naming the entry) and
+keeps the server from starting.
+
+How the check is wired: `orgs.App` implements
+`project.SettingsCheckProvider`, the optional interface through which
+`Project.Check` hands the project's settings to an app. The app asserts the
+settings implement `orgs.RolesProvider` (`OrganizationRoles()`) and runs
+`orgs.ValidateRoles`. Settings that do not provide the method fail the check
+too. `orgs.NewHandlers` validates the same declaration, so a hand-built server
+refuses a bad entry as well.
+
+### Role rules
+
+Enforced server-side, whatever the UI shows. All are pure functions with
+table-driven tests:
+
+- Only an owner may grant or remove the `owner` role (`CanInviteWithRole`,
+  `CanChangeRole`, `CanRemove`).
+- An admin may remove only members whose role is `member`. An owner may remove
+  anyone, subject to the next rule.
+- An organization always keeps at least one owner. Demoting, removing or
+  leaving as the last owner is refused (`ErrLastOwner`).
+- In a personal organization the personal user is permanently an owner: the
+  role cannot change, the user cannot be removed or leave, and the organization
+  cannot be deleted. Everything else applies unchanged.
+
+The helpers return `ErrNotAllowed` (answer 403) or one of the rule errors
+(answer 422, text shown verbatim). The first applicable check wins, in this
+order: permission, actor against target, personal owner, last owner. Setting a
+role a member already has is allowed and changes nothing.
+
+| Error | Message |
+| --- | --- |
+| `ErrInvalidRole` | Select a valid role. |
+| `ErrLastOwner` | An organization must keep at least one owner. |
+| `ErrPersonalOwnerRole` | The personal owner's role cannot change. |
+| `ErrPersonalOwnerRemoval` | The personal owner cannot be removed. |
+| `ErrPersonalLeave` | You cannot leave your personal organization. |
+| `ErrPersonalDelete` | A personal organization cannot be deleted. |
+
+## Slugs
+
+A slug matches `^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$`: 1 to 50 lowercase
+ASCII letters, digits and inner hyphens (`orgs.ValidSlug`).
+
+When no slug is given, `orgs.SlugFromName` derives one: NFKC-normalise,
+lowercase, replace every run of characters outside `[a-z0-9]` with one `-`,
+trim `-`, cut to 50 characters, trim again; an empty result becomes `org`.
+`orgs.UniqueSlug` appends `-2`, `-3`, ... until the slug is free, cutting the
+base only when the whole would exceed 50 characters. `"Acme Corp"` becomes
+`acme-corp`; a second `alice` becomes `alice-2`; `"山田"` becomes `org`.
+
+An insert that loses a race for a slug retries with the next suffix in a
+savepoint, so concurrent signups with the same username cannot fail each other.
+A personal organization is named after the username (cut to 100 characters, the
+name limit) and its slug is derived from the username.
+
+An explicit slug on the create form that is invalid answers 422 with
+`Use 1-50 lowercase letters, digits or hyphens.`; one already taken answers 422
+with `That slug is already taken.`
+
+## Request resolution
+
+Every organization route lives under `/o/{slug}/`. The organization middleware,
+in order:
+
+1. no signed-in user: `401 authentication_required`;
+2. no organization with that slug: `404 not_found`;
+3. the user is not a member: `404 not_found`, with a body identical to step 2,
+   so a non-member cannot tell whether a slug exists;
+4. otherwise it stores the organization and membership on the request, records
+   the organization in the session as the last-used one (written only when the
+   value changes) and calls the next handler.
+
+Membership is read from the database on every request. A removed member's next
+request is a 404; a demoted member's next request has the new role.
+
+### Public API
+
+| Name | Purpose |
+| --- | --- |
+| `orgs.App` | the app value. List it after `auth.App`. Its migration creates the three tables. |
+| `orgs.Current(request) (orgs.Context, bool)` | `Context{Organization, Membership}`. Reports false outside `/o/{slug}/`. |
+| `orgs.HasPermission(request, perm) bool` | true exactly when the request has a membership whose role's cumulative set holds `perm`. False for everything without a membership, superusers included. |
+| `orgs.RequirePermission(perm)` | middleware: no membership answers `404 not_found`, a membership without `perm` answers `403 permission_denied`. |
+| `orgs.RouteProvider` | `OrgRoutes(chi.Router, web.RuntimeServices)`. An app implementing it has its routes mounted inside `/o/{slug}`, after the middleware: `/books/` answers at `/o/{slug}/books/` and never at `/books/`. |
+| `orgs.Where(organization)` | `func(bun.QueryBuilder) bun.QueryBuilder` adding `<alias>.organization_id = ?`, for `ApplyQueryBuilder` on select, update and delete. |
+| `orgs.PersonalOrganizationHook()` | the `auth.UserCreatedHook` that creates the personal organization and owner membership inside the user-creation transaction. |
+| `orgs.NewStore(db)` | queries and writes: `OrganizationBySlug`, `OrganizationByID`, `PersonalOrganization`, `Membership`, `UserMemberships`, `Members`, `CountOwners`, `SlugTaken`, `AddMembership`, `CreateOrganization`, `RunInTx`. |
+| `orgs.NewHandlers(orgs.Config{...})` | the built-in pages. `Config`: `Store`, `Roles`, `SendInvitation`, optional `Home`, optional `Now`. |
+| `orgs.LastOrganizationID`, `RememberOrganization`, `ForgetOrganization` | the session's last-used organization. |
+| `orgs.Allowed`, `orgs.Permissions`, `orgs.ValidateRoles` | the permission decision and the declaration check. |
+
+An application route reads the organization like this:
+
+```go
+func (App) OrgRoutes(router chi.Router, services web.RuntimeServices) {
+	router.With(orgs.RequirePermission("books.view_book")).Get("/books/", func(w http.ResponseWriter, r *http.Request) {
+		current, _ := orgs.Current(r)
+		var books []Book
+		err := db.NewSelect().Model(&books).
+			ApplyQueryBuilder(orgs.Where(current.Organization)).
+			Scan(r.Context())
+		// ...
+	})
+}
+```
+
+### User-creation seam in `auth`
+
+`auth.NewBunStore(db, auth.WithUserCreatedHook(hook))` registers hooks of type
+`func(ctx context.Context, tx bun.IDB, user *auth.User) error`. `InsertUser`
+inserts the user and runs every hook, in registration order, in one database
+transaction. A hook error rolls the whole thing back, including the hook's own
+writes, and `Manager.CreateUser` returns it. A store obtained from `RunInTx`
+keeps the hooks. A hook must use only the `tx` it is given: SQLite allows one
+connection, so a query on the pool from inside the transaction would deadlock.
+A project that registers no hook inserts users exactly as before.
+
+## Pages
+
+Every built-in page is a full HTML page rendered through `view.Render` with
+`view.NoStore`, built from `web/view` components. Every form carries the CSRF
+token. A validation failure re-renders with 422; a successful POST answers 303
+(HTMX requests get `HX-Redirect` and 204). Each page has an `<h1>` equal to its
+title. Anonymous requests to organization routes get
+`401 authentication_required`.
+
+### Root and list
+
+| Route | Behaviour |
+| --- | --- |
+| `GET /` | anonymous: 303 to `/accounts/login/`. Signed in: 303 to `/o/{slug}/` of the last-used organization if the user is still a member, otherwise of their personal organization. A user with no personal organization (created before organizations were enabled) is sent to `/orgs/`. |
+| `GET /orgs/` | title `Organizations`. One link per membership, ordered by organization name then slug, text the name, href `/o/{slug}/`, followed by the role; and a link `New organization` to `/orgs/new/`. |
+
+### Create
+
+`GET /orgs/new/` shows title `New organization` with fields `name` and `slug`
+(optional; derived from the name when empty). `POST /orgs/new/`: the name is
+required, trimmed, 1..100 characters (`Ensure this value has at most 100
+characters.`); the slug follows the rules above. Success creates the
+organization (no `personal_user_id`) and the creator's `owner` membership in one
+transaction and redirects to `/o/{slug}/`.
+
+### Organization home
+
+`GET /o/{slug}/`: title and heading are the organization name. It shows the
+caller's role (`Your role: admin`) and links `Members`, `Settings` (only for
+callers holding `orgs.change_organization` or `orgs.delete_organization`) and
+`All organizations`. A project may replace the page with `Config.Home`; the
+replacement still runs behind the organization middleware.
+
+### Settings
+
+- `GET /o/{slug}/settings/` needs `orgs.change_organization` (else 403). Title
+  `Settings`, a `name` form, the slug shown read-only. `POST` validates the name
+  as above and redirects back to the page.
+- `POST /o/{slug}/delete/` needs `orgs.delete_organization` (else 403). Field
+  `confirm` must equal the slug, else 422 `Type the organization's slug to
+  confirm.`. A personal organization answers 422 `A personal organization
+  cannot be deleted.`. Success deletes the organization (memberships and
+  invitations cascade) and redirects to `/orgs/`. The delete form appears only
+  for callers with the permission, on non-personal organizations.
+
+### Members
+
+- `GET /o/{slug}/members/` (any member), title `Members`. One row per member
+  ordered by role (owner, admin, member) then username: username, email, role,
+  joined date (`YYYY-MM-DD`), each row marked `data-testid="member-<username>"`.
+- `POST /o/{slug}/members/{user_id}/role/` with `role` in `owner|admin|member`
+  (anything else 422 `Select a valid role.`). Needs `orgs.change_member_role`.
+  An unknown or non-member `user_id` is a 404. Rule violations are 422.
+- `POST /o/{slug}/members/{user_id}/remove/` needs `orgs.remove_member`; an
+  admin removing a non-`member` is 403. Removing oneself here is 403; leaving
+  uses the next route.
+- `POST /o/{slug}/leave/` (any member). The last owner and a personal owner get
+  422. Success clears the last-used organization if it was this one and
+  redirects to `/orgs/`.
+
+Controls (role select, Remove, Leave) are rendered only where the caller may use
+them; the server rules hold regardless.
+
+### Invitations
+
+An invitation is a bearer token bound to one organization and one role. The email
+it names is where it is delivered, not an identity check: any signed-in user
+holding a valid token may accept it. Tokens are single-use, expire after 7 days,
+and only their SHA-256 hash is stored.
+
+- `GET /o/{slug}/invitations/` needs `orgs.invite_member`. Title
+  `Invitations`. Lists pending invitations (not accepted, not revoked, not
+  expired), newest first, each with a `Revoke` button, and a form with `email`
+  and `role` (`member` by default, `admin`, and `owner` only for owners).
+- `POST /o/{slug}/invitations/` validates the form (422), refuses `owner` from a
+  non-owner (403), revokes any pending invitation for the same organization and
+  email (compared case-insensitively), creates a 32-byte random token
+  (base64url, no padding), calls `SendInvitation`, and answers 201 with the
+  accept link shown once, in an element marked `data-testid="invitation-link"`.
+  A `SendInvitation` error is logged and does not fail the request. The raw token
+  is never in the database, in logs, or on a later page view.
+- `POST /o/{slug}/invitations/{id}/revoke/` needs `orgs.invite_member`; an id
+  from another organization is a 404.
+- `GET /invitations/{token}/` (outside `/o/`): an unknown, revoked, accepted or
+  expired token is a 404 page, `This invitation is no longer valid.`. A valid
+  token for an anonymous visitor shows `Join {organization}` with login and
+  signup links that carry `next=/invitations/{token}/`; for a signed-in user it
+  shows the organization, the role and an `Accept invitation` form.
+- `POST /invitations/{token}/` (signed in): an invalid token is a 404; a user who
+  is already a member keeps their membership and the invitation is marked
+  accepted; otherwise the membership and the acceptance are written in one
+  transaction. Two concurrent accepts create one membership and the second gets
+  404. Success redirects to `/o/{slug}/`.
+
+## Testing with `orgstest`
+
+`orgs/orgstest` is the kit for testing organization behaviour, for the framework
+and for projects. It builds a real server (request id, recovery, security
+headers, database-backed sessions, CSRF, authentication, the auth pages and the
+organization handlers) on a throwaway SQLite database, or PostgreSQL with
+`orgstest.Postgres()`:
+
+```go
+env := orgstest.New(t, orgstest.WithApps(booksApp{}), orgstest.WithRoles(roles))
+alice := env.NewUser("alice")          // gets a personal organization, as in production
+acme := env.CreateOrganization(alice, "Acme", "acme")
+bob := env.NewUser("bob")
+env.AddMember(acme, bob, orgs.RoleMember)
+
+page := env.LoginAs(bob).Get("/o/acme/invitations/")
+// page.Status == 403, page.ErrorCode() == "permission_denied"
+```
+
+Options: `Postgres`, `WithRoles`, `WithApps`, `WithHome`, `WithClock`,
+`WithInvitationError`. `Env` creates users without passwords, because password
+hashing is deliberately slow, and logs in through a test-only route; use
+`NewUserWithPassword` and the real login form when a test is about login itself.
+`Client` sends GET and form POSTs with or without the CSRF token and as HTMX;
+`Page` reads the status, location, title, heading, text, links, forms, field
+errors and `data-testid` elements of a response without any HTML dependency.
+`env.Invitations()` returns what the configured sender received.
