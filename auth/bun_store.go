@@ -104,16 +104,11 @@ func (store *BunStore) InsertUser(ctx context.Context, user *User) error {
 		}
 		return nil
 	}
-	var err error
-	if outer, nested := store.idb.(bun.Tx); nested {
-		err = outer.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-			return run(ctx, tx)
-		})
-	} else {
-		err = store.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-			return run(ctx, tx)
-		})
-	}
+	// On the pool this opens a transaction; on a transaction it opens a
+	// savepoint, so the caller's transaction survives a failed creation.
+	err := store.idb.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		return run(ctx, tx)
+	})
 	if err != nil && store.dialect != "sqlite" {
 		// The row was rolled back; do not leave the generated id behind.
 		user.ID = ""
