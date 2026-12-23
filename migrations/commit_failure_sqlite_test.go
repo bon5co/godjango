@@ -4,6 +4,7 @@ package migrations_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -26,8 +27,9 @@ INSERT INTO books VALUES (42);
 	}})
 
 	applied, err := runner.Apply(ctx)
-	if err == nil {
-		t.Errorf("Apply() = %v and no error although COMMIT failed", applied)
+	// The foreign key is deferred, so its violation can only come from COMMIT.
+	if err == nil || !strings.Contains(err.Error(), "FOREIGN KEY constraint failed") {
+		t.Errorf("Apply() = %v, %v, want the foreign key violation COMMIT reported", applied, err)
 	}
 	status, statusErr := runner.Status(ctx)
 	if statusErr != nil {

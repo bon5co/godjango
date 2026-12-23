@@ -4,11 +4,13 @@ package migrations_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"testing/fstest"
 
 	"github.com/bon5co/godjango/auth"
 	"github.com/bon5co/godjango/internal/testdb"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // A deferred constraint is checked at COMMIT, so here every statement succeeds
@@ -27,8 +29,10 @@ INSERT INTO books VALUES (42);
 	}})
 
 	applied, err := runner.Apply(ctx)
-	if err == nil {
-		t.Errorf("Apply() = %v and no error although COMMIT failed", applied)
+	// The foreign key is deferred, so its violation can only come from COMMIT.
+	var violation *pgconn.PgError
+	if !errors.As(err, &violation) || violation.Code != "23503" {
+		t.Errorf("Apply() = %v, %v, want the foreign key violation COMMIT reported", applied, err)
 	}
 	status, statusErr := runner.Status(ctx)
 	if statusErr != nil {
