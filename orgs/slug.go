@@ -122,12 +122,15 @@ const nameMaxLength = 100
 const NameMaxLength = nameMaxLength
 
 // CleanName trims a submitted organization name and returns the form errors
-// it earns: required when empty, and at most 100 characters.
+// it earns: required when empty, no null characters (the store refuses
+// them), and at most 100 characters.
 func CleanName(raw string) (string, []string) {
 	name := strings.TrimSpace(raw)
 	switch {
 	case name == "":
 		return name, []string{"This field is required."}
+	case strings.IndexByte(name, 0) >= 0:
+		return name, []string{"Null characters are not allowed."}
 	case utf8.RuneCountInString(name) > nameMaxLength:
 		return name, []string{"Ensure this value has at most 100 characters."}
 	default:

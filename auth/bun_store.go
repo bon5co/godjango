@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"strings"
 
 	"github.com/bon5co/godjango/database"
 	"github.com/google/uuid"
@@ -136,7 +137,18 @@ func (store *BunStore) insertUser(ctx context.Context, idb bun.IDB, user *User) 
 	return err
 }
 
+// holdsNUL reports whether a lookup value contains a NUL byte. Bun refuses to
+// build a query around one, so no row written through this store holds one
+// either: the lookup matches nothing. Answering that keeps junk input, such as a
+// NUL in the login form, a wrong-credentials answer instead of a server error.
+func holdsNUL(value string) bool {
+	return strings.IndexByte(value, 0) >= 0
+}
+
 func (store *BunStore) UserByUsername(ctx context.Context, username string) (*User, error) {
+	if holdsNUL(username) {
+		return nil, ErrUserNotFound
+	}
 	user := new(User)
 	err := store.idb.NewSelect().
 		Model(user).
@@ -146,6 +158,9 @@ func (store *BunStore) UserByUsername(ctx context.Context, username string) (*Us
 }
 
 func (store *BunStore) UserByID(ctx context.Context, id string) (*User, error) {
+	if holdsNUL(id) {
+		return nil, ErrUserNotFound
+	}
 	user := new(User)
 	err := store.idb.NewSelect().
 		Model(user).
@@ -155,6 +170,9 @@ func (store *BunStore) UserByID(ctx context.Context, id string) (*User, error) {
 }
 
 func (store *BunStore) UsersByEmail(ctx context.Context, email string) ([]*User, error) {
+	if holdsNUL(email) {
+		return nil, nil
+	}
 	var users []*User
 	if err := store.idb.NewSelect().
 		Model(&users).
