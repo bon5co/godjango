@@ -47,3 +47,19 @@ Repository administrators must require these checks on `main`:
 
 Draft pull requests may remain intentionally red during TDD, but must be marked
 ready and pass every required check before merge.
+
+## Tests of known bugs
+
+A bug that is known and not fixed yet already has its test, in a file named
+`knownbug_*_test.go`. The test asserts the intended behaviour and carries the
+number of the issue in its name. Its first line, `knownbug.Expect(t, issue,
+failure)`, runs it in a child process and expects it to fail with the message
+the issue describes; the suite then reports it as skipped, with that number.
+
+When the bug is fixed the test passes, and CI is red until the line is removed.
+Do that in the pull request that closes the issue, and rename the file. To see
+the failure itself:
+
+```bash
+GODJANGO_KNOWN_BUG_TEST=TestIssue47Name go test -run '^TestIssue47Name$' ./management
+```
