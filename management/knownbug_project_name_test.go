@@ -13,7 +13,7 @@ import (
 // README.md "Quickstart": the project startproject creates is runnable. A name
 // it cannot honour must be refused up front.
 func TestIssue77AcceptedProjectNameBuilds(t *testing.T) {
-	knownbug.Expect(t, 77, "startproject accepted \"vendor\"")
+	knownbug.Expect(t, 77, "vendor/internal/project must be imported as internal/project")
 	frameworkRoot, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatal(err)

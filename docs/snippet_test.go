@@ -1,11 +1,9 @@
 package docs_test
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 )
@@ -27,8 +25,9 @@ func goSnippet(t *testing.T, document, marker string) string {
 	return ""
 }
 
-// runGo runs a go command in a scratch module named "snippet" that uses this
-// checkout and holds the given files.
+// runGo runs a go command in a scratch module named "snippet" that holds the
+// given files. It has the framework's own requirements and uses this checkout.
+// The result is what the command prints, and its messages too when it fails.
 func runGo(t *testing.T, files map[string]string, args ...string) (string, error) {
 	t.Helper()
 	root, err := filepath.Abs("..")
@@ -43,8 +42,8 @@ func runGo(t *testing.T, files map[string]string, args ...string) (string, error
 	if err != nil {
 		t.Fatal(err)
 	}
-	version := regexp.MustCompile(`(?m)^go \S+$`).Find(framework)
-	files["go.mod"] = fmt.Sprintf("module snippet\n\n%s\n\nrequire github.com/bon5co/godjango v0.0.0\n\nreplace github.com/bon5co/godjango => %s\n", version, root)
+	files["go.mod"] = strings.Replace(string(framework), "module github.com/bon5co/godjango\n", "module snippet\n", 1) +
+		"\nrequire github.com/bon5co/godjango v0.0.0\n\nreplace github.com/bon5co/godjango => " + root + "\n"
 	files["go.sum"] = string(sums)
 	directory := t.TempDir()
 	for name, content := range files {
@@ -58,7 +57,11 @@ func runGo(t *testing.T, files map[string]string, args ...string) (string, error
 	}
 	command := exec.Command("go", args...)
 	command.Dir = directory
-	command.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOPROXY=off")
-	output, err := command.CombinedOutput()
-	return string(output), err
+	command.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
+	var output, messages strings.Builder
+	command.Stdout, command.Stderr = &output, &messages
+	if err := command.Run(); err != nil {
+		return output.String() + messages.String(), err
+	}
+	return output.String(), nil
 }

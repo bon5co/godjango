@@ -28,7 +28,7 @@ func (output issue84Output) Write(p []byte) (int, error) {
 // quit with CONTROL-C. What the user then reads must not be a formatting of a
 // nil error.
 func TestIssue84InterruptedRunserverPrintsNoNilError(t *testing.T) {
-	knownbug.Expect(t, 84, "Ctrl-C printed")
+	knownbug.Expect(t, 84, "interrupted with status 130: <nil>")
 	root := t.TempDir()
 	for name, content := range map[string]string{
 		ProjectMarker: "module=shelf\n",

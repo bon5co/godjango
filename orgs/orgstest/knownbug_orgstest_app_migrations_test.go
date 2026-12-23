@@ -47,7 +47,7 @@ func (issue76Books) OrgRoutes(router chi.Router, services web.RuntimeServices) {
 // organization behaviour, for the framework and for projects", and WithApps
 // "adds project apps". An app's tables are part of the app (MigrationFS).
 func TestIssue76WithAppsAppliesTheAppsMigrations(t *testing.T) {
-	knownbug.Expect(t, 76, "/books/ = 500")
+	knownbug.Expect(t, 76, "no such table: books_books")
 	dialects := map[string][]orgstest.Option{"sqlite": nil}
 	if os.Getenv("GODJANGO_TEST_DATABASE_URL") != "" {
 		dialects["postgres"] = []orgstest.Option{orgstest.Postgres()}

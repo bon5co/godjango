@@ -86,7 +86,7 @@ func knownBugProject(t *testing.T) string {
 // project command compiles the project first, so a registry that does not
 // compile takes the whole CLI down with it.
 func TestIssue66StartAppNeverLeavesAProjectThatDoesNotBuild(t *testing.T) {
-	knownbug.Expect(t, 66, "reported success and broke the build")
+	knownbug.Expect(t, 66, "redeclared in this block")
 	root := knownBugProject(t)
 	for _, name := range []string{"auth", "management", "gdproject", "services", "registered", "main", "init", "append", "string"} {
 		if err := (Scaffolder{}).StartApp(root, name); err != nil {
@@ -165,7 +165,7 @@ func knownBugAnswers(address string) bool {
 // before opening a listener: ... PORT: optional, default 8000". Platforms hand
 // the port over in PORT and nothing else.
 func TestIssue52ServerListensOnPORT(t *testing.T) {
-	knownbug.Expect(t, 52, "nothing answers there")
+	knownbug.Expect(t, 52, "the server said \"Starting development server at http://127.0.0.1:8000/")
 	root := knownBugProject(t)
 	port := knownBugFreePort(t)
 	output := knownBugRun(t, knownBugServer(t, root), root, []string{"SESSION_SECRET=0123456789abcdef0123456789abcdef", "PORT=" + port})
@@ -178,7 +178,7 @@ func TestIssue52ServerListensOnPORT(t *testing.T) {
 // binary". A compiled server given its whole configuration in the environment
 // must start without the source tree.
 func TestIssue52ServerBinaryStartsWithoutTheSourceTree(t *testing.T) {
-	knownbug.Expect(t, 52, "the binary alone does not start")
+	knownbug.Expect(t, 52, "the binary alone does not start: godjango: project not found from")
 	root := knownBugProject(t)
 	empty := t.TempDir()
 	address := "127.0.0.1:" + knownBugFreePort(t)

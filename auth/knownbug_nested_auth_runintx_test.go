@@ -19,7 +19,7 @@ import (
 // same. docs/auth-persistence.md calls RunInTx "the store-owned transaction
 // boundary". A nested boundary must join the outer one, as Django's atomic does.
 func TestIssue55NestedStoreRunInTxJoinsOuterTransaction(t *testing.T) {
-	knownbug.Expect(t, 55, "outer error = outer work failed")
+	knownbug.Expect(t, 55, "written by the nested call stayed committed")
 	for name, open := range map[string]func() *database.DB{
 		"postgres": func() *database.DB { return testdb.Postgres(t, auth.App) },
 		"sqlite":   func() *database.DB { return testdb.SQLite(t, auth.App) },

@@ -13,7 +13,7 @@ import (
 // interpolation; invariant: the configured value is the loaded value, or
 // startup fails. Django secret keys are drawn from an alphabet containing '$'.
 func TestIssue62DotEnvKeepsUnquotedDollarLiteral(t *testing.T) {
-	knownbug.Expect(t, 62, "without error")
+	knownbug.Expect(t, 62, "loaded \"t8rWq4nB6\" without error")
 	for _, value := range []string{"k9$mQ2vX7pL", "$Zt8rWq4nB6"} {
 		directory := t.TempDir()
 		if err := os.WriteFile(filepath.Join(directory, ".env"), []byte("SESSION_SECRET="+value+"\n"), 0o600); err != nil {

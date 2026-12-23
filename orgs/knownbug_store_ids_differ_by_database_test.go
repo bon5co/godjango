@@ -16,7 +16,7 @@ import (
 // mistyped path parameter, must get the same answer on both databases (the
 // store's own member writes and RevokeInvitation already do this).
 func TestIssue83MalformedIDsAreNotFoundOnBothDatabases(t *testing.T) {
-	knownbug.Expect(t, 83, "want ErrNotFound")
+	knownbug.Expect(t, 83, "invalid input syntax for type uuid: \"42\" (SQLSTATE 22P02), want ErrNotFound")
 	if os.Getenv("GODJANGO_TEST_DATABASE_URL") == "" {
 		t.Skip("GODJANGO_TEST_DATABASE_URL is not set, and only PostgreSQL shows the bug")
 	}

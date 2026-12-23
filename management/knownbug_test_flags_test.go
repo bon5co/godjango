@@ -14,7 +14,7 @@ import (
 // 2", a flag on its own must not change which tests are selected. A generated
 // project has no Go file at its root, so "go test -v" there tests nothing.
 func TestIssue84FlagsWithoutPackagesStillTestTheProject(t *testing.T) {
-	knownbug.Expect(t, 84, "godjango test [-v]")
+	knownbug.Expect(t, 84, "no Go files in")
 	root := t.TempDir()
 	for name, content := range map[string]string{
 		ProjectMarker:              "module=shelf\n",

@@ -16,7 +16,7 @@ import (
 // the other one, not fail. A deferred transaction that reads and then writes
 // gets SQLITE_BUSY_SNAPSHOT immediately, which no busy timeout covers.
 func TestIssue74SQLiteConcurrentProcessWritesWaitInsteadOfFailing(t *testing.T) {
-	knownbug.Expect(t, 74, "database is locked")
+	knownbug.Expect(t, 74, "transaction that read then wrote: database is locked")
 	ctx := context.Background()
 	dsn := "sqlite:" + filepath.Join(t.TempDir(), "app.sqlite")
 	open := func() *database.DB {

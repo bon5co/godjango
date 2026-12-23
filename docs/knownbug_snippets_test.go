@@ -42,7 +42,7 @@ func main() {
 // and pair it with the framework database". SQLite is one of the two databases
 // startproject offers.
 func TestIssue65RunningSnippetMigratesASQLiteProject(t *testing.T) {
-	knownbug.Expect(t, 65, "the documented steps fail on SQLite")
+	knownbug.Expect(t, 65, "(Apply's error was overwritten)")
 	block := goSnippet(t, "migrations.md", "migrations.NewRunner(")
 	out, err := runGo(t, map[string]string{"main.go": `package main
 
@@ -101,7 +101,7 @@ func main() {
 // docs/projects.md: the registry snippet together with the document's own
 // definition of an app must compile.
 func TestIssue65ProjectSnippetsCompileTogether(t *testing.T) {
-	knownbug.Expect(t, 65, "the documented registry does not compile")
+	knownbug.Expect(t, 65, "books.App (type) is not an expression")
 	registry := goSnippet(t, "projects.md", "project.New(")
 	app := goSnippet(t, "projects.md", "type App struct{}")
 	out, err := runGo(t, map[string]string{
@@ -139,7 +139,7 @@ func main() { _ = run(context.Background(), settingsType{}) }
 // only the surroundings a snippet leaves out (the app type, its model, the
 // test function).
 func TestIssue65OrganizationSnippetsCompile(t *testing.T) {
-	knownbug.Expect(t, 65, "organization snippets do not compile")
+	knownbug.Expect(t, 65, "undefined: db")
 	routes := goSnippet(t, "organizations.md", "OrgRoutes(router chi.Router")
 	kit := goSnippet(t, "organizations.md", "orgstest.New(")
 	out, err := runGo(t, map[string]string{
@@ -188,7 +188,7 @@ func TestSnippet(t *testing.T) {
 // docs/management-cli.md "Project commands": the Commands function must compile
 // as an app's commands.go.
 func TestIssue65CommandsSnippetCompiles(t *testing.T) {
-	knownbug.Expect(t, 65, "the documented commands.go does not compile")
+	knownbug.Expect(t, 65, "declared and not used: db")
 	block := goSnippet(t, "management-cli.md", "func Commands(services")
 	out, err := runGo(t, map[string]string{"library/commands.go": `package library
 
