@@ -56,6 +56,13 @@ Returning an error rolls back. Returning nil commits. Lower layers should
 accept `bun.IDB` when they need to compose under either a database or
 transaction.
 
+`tx.RunInTx` opens a savepoint inside the transaction. Bun undoes a savepoint
+under the context that opened it, so a step whose own context is cancelled cannot
+be undone alone. Do not note such an error and carry on: return it from the outer
+function too, and the whole transaction rolls back. Bun v1.3 also hands the
+callback the context of the outer transaction, so a step with its own deadline
+has to use the context it passed in, not the one it is given.
+
 ## Integration verification
 
 Real PostgreSQL contracts are behind the `integration` build tag and require a

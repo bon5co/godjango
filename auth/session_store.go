@@ -43,7 +43,9 @@ func (store *BunStore) writeSession(ctx context.Context, write func(context.Cont
 		return write(ctx, store.idb)
 	}
 	options := &sql.TxOptions{Isolation: sql.LevelReadCommitted}
-	return store.idb.RunInTx(ctx, options, func(ctx context.Context, tx bun.Tx) error {
+	// The write runs under this call's context, not the one Bun passes: inside an
+	// open transaction that would be the outer transaction's.
+	return store.idb.RunInTx(ctx, options, func(_ context.Context, tx bun.Tx) error {
 		return write(ctx, tx)
 	})
 }

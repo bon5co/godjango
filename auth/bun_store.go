@@ -116,7 +116,9 @@ func (store *BunStore) InsertUser(ctx context.Context, user *User) error {
 	if store.dialect != "sqlite" {
 		options = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 	}
-	err := store.idb.RunInTx(ctx, options, func(ctx context.Context, tx bun.Tx) error {
+	// Bun hands a savepoint the context of the transaction around it; the hooks
+	// belong to this call, so they get the context of this call.
+	err := store.idb.RunInTx(ctx, options, func(_ context.Context, tx bun.Tx) error {
 		return run(ctx, tx)
 	})
 	if err != nil && store.dialect != "sqlite" {
@@ -137,10 +139,10 @@ func (store *BunStore) insertUser(ctx context.Context, idb bun.IDB, user *User) 
 	return err
 }
 
-// holdsNUL reports whether a lookup value contains a NUL byte. Bun refuses to
-// build a query around one, so no row written through this store holds one
-// either: the lookup matches nothing. Answering that keeps junk input, such as a
-// NUL in the login form, a wrong-credentials answer instead of a server error.
+// holdsNUL reports whether a lookup value contains a NUL byte. A query with one
+// fails, for writes as well as lookups, so no row of this store holds one and
+// the lookup matches nothing. Answering that keeps junk input a wrong-credentials
+// answer instead of a server error.
 func holdsNUL(value string) bool {
 	return strings.IndexByte(value, 0) >= 0
 }

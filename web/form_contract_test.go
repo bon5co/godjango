@@ -39,6 +39,15 @@ func TestFormValidationHasStableFieldAndNonFieldErrors(t *testing.T) {
 	}
 }
 
+func TestFormRefusesNullCharactersInAnyField(t *testing.T) {
+	form := NewForm(url.Values{"title": {"fine"}, "note": {"first", "a\x00b"}})
+	form.Required("title", "note")
+	want := map[string][]string{"note": {"Null characters are not allowed."}}
+	if got := form.Errors(); form.Valid() || !reflect.DeepEqual(got, want) {
+		t.Fatalf("valid = %v, errors = %#v, want %#v", form.Valid(), got, want)
+	}
+}
+
 func TestFormAcceptsValidValuesAndDoesNotValidateEmptyOptionalEmail(t *testing.T) {
 	form := NewForm(url.Values{
 		"email":    {""},

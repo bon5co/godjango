@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/mail"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -12,12 +13,19 @@ type Form struct {
 	errors map[string][]string
 }
 
+// NewForm copies the submitted values. A null character in any of them is a
+// form error from the start, as in Django's CharField: neither database stores
+// one in text, so a value that got past the form would fail in the first query
+// that uses it.
 func NewForm(values url.Values) *Form {
-	cloned := make(url.Values, len(values))
+	form := &Form{values: make(url.Values, len(values)), errors: make(map[string][]string)}
 	for name, current := range values {
-		cloned[name] = append([]string(nil), current...)
+		form.values[name] = append([]string(nil), current...)
+		if slices.ContainsFunc(current, func(value string) bool { return strings.IndexByte(value, 0) >= 0 }) {
+			form.AddError(name, "Null characters are not allowed.")
+		}
 	}
-	return &Form{values: cloned, errors: make(map[string][]string)}
+	return form
 }
 
 func (form *Form) Value(name string) string {
