@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/bon5co/godjango/database"
-	"github.com/bon5co/godjango/internal/knownbug"
 )
 
 // Source: docs/database.md "use ... database.DefaultSQLiteConfig("sqlite:./db.sqlite")
@@ -15,7 +14,6 @@ import (
 // configured path must be the file that is opened; '#', '?' and '%' are legal in
 // file names and Django opens them literally.
 func TestIssue61SQLiteOpensTheConfiguredPath(t *testing.T) {
-	knownbug.Expect(t, 61, "SQLite opened")
 	// Subtest names carry no special characters: t.TempDir is built from
 	// them, and the truncated file must stay inside it.
 	for name, directory := range map[string]string{"hash": "client#1", "question": "what?", "percent": "sales%41"} {

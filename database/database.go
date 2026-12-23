@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -108,10 +109,13 @@ func openSQLite(ctx context.Context, config Config) (*DB, error) {
 		return nil, fmt.Errorf("%w: SQLite path is required", ErrInvalidConfig)
 	}
 	if !strings.HasPrefix(dsn, "file:") {
-		dsn = "file:" + dsn
+		// The sqlite: form names a literal path. Only an explicit file:
+		// URI can supply its own escapes and query parameters.
+		dsn = "file:" + (&url.URL{Path: dsn}).EscapedPath()
 	}
 	separator := "?"
-	if strings.Contains(dsn, "?") {
+	filename, query, hasQuery := strings.Cut(dsn, "?")
+	if hasQuery {
 		separator = "&"
 	}
 	dsn += separator + "_foreign_keys=on&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
@@ -119,9 +123,15 @@ func openSQLite(ctx context.Context, config Config) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrConnect, err)
 	}
-	sqlDB.SetMaxOpenConns(config.MaxOpenConns)
-	sqlDB.SetConnMaxIdleTime(config.ConnMaxIdleTime)
-	sqlDB.SetConnMaxLifetime(config.ConnMaxLifetime)
+	params, _ := url.ParseQuery(query)
+	if filename == "file::memory:" || params.Get("mode") == "memory" {
+		// Closing the last connection destroys an in-memory database.
+		sqlDB.SetMaxOpenConns(1)
+	} else {
+		sqlDB.SetMaxOpenConns(config.MaxOpenConns)
+		sqlDB.SetConnMaxIdleTime(config.ConnMaxIdleTime)
+		sqlDB.SetConnMaxLifetime(config.ConnMaxLifetime)
+	}
 	bunDB := bun.NewDB(sqlDB, sqlitedialect.New())
 	pingCtx, cancel := context.WithTimeout(ctx, config.PingTimeout)
 	defer cancel()

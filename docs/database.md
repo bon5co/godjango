@@ -86,6 +86,11 @@ defaults to one connection for predictable local write serialization. The
 driver sets foreign key enforcement on each connection, including replacements
 after a connection expires. `DB.Dialect()` returns `sqlite` or `postgres`.
 
+The path after `sqlite:` is literal, including `#`, `?` and `%`. Use an explicit
+`file:` URI for SQLite query parameters. An in-memory database such as
+`sqlite::memory:` keeps one connection without idle or lifetime expiry until
+the handle closes.
+
 `godjango startproject --db sqlite <name>` creates a project whose
 `DATABASE_URL` defaults to `sqlite:./db.sqlite`; PostgreSQL projects still
 require `DATABASE_URL`. Override the SQLite value with an environment variable
