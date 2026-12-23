@@ -17,11 +17,13 @@ import (
 // store's own member writes and RevokeInvitation already do this).
 func TestIssue83MalformedIDsAreNotFoundOnBothDatabases(t *testing.T) {
 	knownbug.Expect(t, 83, "want ErrNotFound")
-	dialects := map[string][]orgstest.Option{"sqlite": nil}
-	if os.Getenv("GODJANGO_TEST_DATABASE_URL") != "" {
-		dialects["postgres"] = []orgstest.Option{orgstest.Postgres()}
+	if os.Getenv("GODJANGO_TEST_DATABASE_URL") == "" {
+		t.Skip("GODJANGO_TEST_DATABASE_URL is not set, and only PostgreSQL shows the bug")
 	}
-	for name, options := range dialects {
+	for name, options := range map[string][]orgstest.Option{
+		"sqlite":   nil,
+		"postgres": {orgstest.Postgres()},
+	} {
 		t.Run(name, func(t *testing.T) {
 			home := http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 				// An application passing the wrong string to the exported helper.
