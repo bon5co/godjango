@@ -357,7 +357,8 @@ func createOrganization(ctx context.Context, idb bun.IDB, now time.Time, params 
 		CreatedAt:      now,
 	}
 	insert := func() error {
-		return idb.RunInTx(ctx, txOptions(idb), func(ctx context.Context, tx bun.Tx) error {
+		// As a savepoint, Bun would pass the outer transaction's context here.
+		return idb.RunInTx(ctx, txOptions(idb), func(_ context.Context, tx bun.Tx) error {
 			if _, err := tx.NewInsert().Model(organization).Exec(ctx); err != nil {
 				return err
 			}

@@ -246,7 +246,10 @@ session-safe `Login` function. Apps must not close server-owned services.
 The generated `/healthz` endpoint sits outside session, CSRF, and authentication
 middleware. Readiness probes therefore do not create cookies or database rows.
 Values redisplayed in forms are HTML-escaped. `Form` provides typed validation,
-stable field/non-field errors, and defensive copies.
+stable field/non-field errors, and defensive copies. A null character in any
+submitted field is a form error (`Null characters are not allowed.`), as in
+Django's `CharField`: no text column stores one, and a query that carries one
+fails.
 
 Generated projects must replace the default password-reset sender, which
 returns a configuration error. Delivery failures are logged internally while

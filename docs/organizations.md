@@ -307,7 +307,8 @@ title. Anonymous requests to organization routes get
 `GET /orgs/new/` shows title `New organization` with fields `name` and `slug`
 (optional; derived from the name when empty). `POST /orgs/new/`: the name is
 required, trimmed, 1..100 characters (`Ensure this value has at most 100
-characters.`); the slug follows the rules above. Success creates the
+characters.`), without null characters (`Null characters are not allowed.`); the
+slug follows the rules above. Success creates the
 organization (no `personal_user_id`) and the creator's `owner` membership in one
 transaction and redirects to `/o/{slug}/`.
 

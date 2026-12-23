@@ -61,7 +61,15 @@ status, err := runner.Status(ctx)
 
 Apply acquires Bun's database-backed migration lock. Applied bookkeeping is
 written only after each transactional migration succeeds. A failed migration
-rolls back its SQL, remains pending, and reports its stable identity.
+rolls back its SQL, remains pending, and reports its stable identity. That
+includes a migration whose statements all succeed and whose COMMIT fails, as a
+deferred constraint can make it.
+
+The SQL of a file runs as it is written, so blank lines inside a quoted string or
+a function body are data. Only the line ending is normalised: CRLF is read as LF.
+A line holding `--bun:split` cuts the file into statements that are sent one
+after the other, still in the one transaction. Any other `--bun:` line fails the
+migration.
 
 Rollback is destructive and requires explicit intent:
 

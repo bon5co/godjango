@@ -6,16 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
-	"testing/fstest"
 	"time"
 
 	"github.com/bon5co/godjango/database"
 	"github.com/bon5co/godjango/project"
+	"github.com/uptrace/bun"
 	bunmigrate "github.com/uptrace/bun/migrate"
 )
 
@@ -59,7 +60,6 @@ func CollectForDialect(configured *project.Project, dialect string) (*Catalog, e
 		files map[string][]byte
 	}
 	pairs := make(map[string]*pair)
-	combined := make(fstest.MapFS)
 
 	for _, app := range configured.Apps() {
 		provider, ok := app.(Provider)
@@ -125,7 +125,10 @@ func CollectForDialect(configured *project.Project, dialect string) (*Catalog, e
 	}
 
 	names := make([]string, 0, len(pairs))
-	for _, pair := range pairs {
+	collected := bunmigrate.NewMigrations()
+	for _, identity := range slices.Sorted(maps.Keys(pairs)) {
+		pair := pairs[identity]
+		sides := make(map[string]string, 2)
 		for _, direction := range []string{"up", "down"} {
 			content, ok := pair.files[dialect+"/"+direction]
 			if !ok {
@@ -134,18 +137,67 @@ func CollectForDialect(configured *project.Project, dialect string) (*Catalog, e
 			if !ok {
 				return nil, fmt.Errorf("%w: migration %s requires %s SQL for %s", ErrInvalidCatalog, pair.name, direction, dialect)
 			}
-			base := pair.name + ".tx." + direction + ".sql"
-			combined[pair.app+"/"+base] = &fstest.MapFile{Data: content, Mode: 0o644}
+			sides[direction] = string(content)
 		}
+		collected.Add(bunmigrate.Migration{
+			Name:    identity,
+			Comment: strings.TrimPrefix(pair.name, identity+"_"),
+			Up:      runSQL(sides["up"]),
+			Down:    runSQL(sides["down"]),
+		})
 		names = append(names, pair.name)
 	}
-	sort.Strings(names)
+	return &Catalog{migrations: collected, names: names}, nil
+}
 
-	discovered := bunmigrate.NewMigrations()
-	if err := discovered.Discover(combined); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidCatalog, err)
+// runSQL is the step that runs one migration file: its statements as they are
+// written, in one transaction whose COMMIT error is the step's error. Bun keeps
+// the bookkeeping, but its own file runner is not used, because it edits the
+// text on the way: v1.3.0 drops blank lines, also those inside a quoted string
+// or a function body, and it refuses a line longer than 64 KiB.
+func runSQL(content string) func(context.Context, *bunmigrate.Migrator, *bunmigrate.Migration) error {
+	return func(ctx context.Context, migrator *bunmigrate.Migrator, _ *bunmigrate.Migration) error {
+		statements, err := splitStatements(content)
+		if err != nil {
+			return err
+		}
+		return migrator.DB().RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			for _, statement := range statements {
+				if _, err := tx.ExecContext(ctx, statement); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
 	}
-	return &Catalog{migrations: discovered, names: names}, nil
+}
+
+// splitStatements cuts a migration at its "--bun:split" lines, the one
+// directive there is. Everything else stays as it is, except that a line may
+// end in CRLF: a checkout on Windows must not change what a string holds.
+func splitStatements(content string) ([]string, error) {
+	var statements []string
+	var current strings.Builder
+	flush := func() {
+		if strings.TrimSpace(current.String()) != "" {
+			statements = append(statements, current.String())
+		}
+		current.Reset()
+	}
+	for line := range strings.Lines(content) {
+		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+		if directive, found := strings.CutPrefix(line, "--bun:"); found {
+			if directive != "split" {
+				return nil, fmt.Errorf("godjango migrations: unknown directive %q", line)
+			}
+			flush()
+			continue
+		}
+		current.WriteString(line)
+		current.WriteByte('\n')
+	}
+	flush()
+	return statements, nil
 }
 
 func (catalog *Catalog) Names() []string {

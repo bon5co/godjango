@@ -169,6 +169,8 @@ func TestCleanName(t *testing.T) {
 		{"trimmed", "  Acme  ", "Acme", nil},
 		{"empty", "", "", []string{"This field is required."}},
 		{"whitespace only", " \t\n ", "", []string{"This field is required."}},
+		{"NUL inside", "A\x00B", "A\x00B", []string{"Null characters are not allowed."}},
+		{"NUL only", "\x00", "\x00", []string{"Null characters are not allowed."}},
 		{"exactly 100 characters", strings.Repeat("a", 100), strings.Repeat("a", 100), nil},
 		{"101 characters", strings.Repeat("a", 101), strings.Repeat("a", 101), []string{"Ensure this value has at most 100 characters."}},
 		{"100 multibyte characters", strings.Repeat("山", 100), strings.Repeat("山", 100), nil},
