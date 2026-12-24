@@ -78,6 +78,7 @@ func TestStartProjectGeneratesEveryShapeWithOrWithoutOrganizations(t *testing.T)
 			apps := readGenerated(t, root, "internal/project/apps.go")
 			settings := readGenerated(t, root, "internal/project/settings.go")
 			server := readGenerated(t, root, "cmd/server/main.go")
+			site := readGenerated(t, root, "internal/project/site.go")
 			services := readGenerated(t, root, "internal/project/services.go")
 
 			if shape.orgs {
@@ -104,34 +105,29 @@ func TestStartProjectGeneratesEveryShapeWithOrWithoutOrganizations(t *testing.T)
 				for _, fragment := range []string{
 					"auth.WithUserCreatedHook(orgs.PersonalOrganizationHook())",
 					"orgs.NewHandlers(orgs.Config{",
-					"orgHandlers.Routes(router, configured, routerConfig.Services)",
+					".Routes(router, configured, services)",
 					`slog.InfoContext(`,
 					`"invitation created"`,
-					"configured.Check(context.Background())",
 				} {
-					if !strings.Contains(server, fragment) {
-						t.Errorf("cmd/server/main.go missing %q", fragment)
+					if !strings.Contains(site, fragment) {
+						t.Errorf("site.go missing %q", fragment)
 					}
 				}
-				if strings.Index(server, "SendInvitation:") < strings.Index(server, "SendReset:") ||
-					!strings.Contains(server, "SendReset:") {
-					t.Error("SendInvitation does not sit after SendReset in the generated server")
+				if strings.Index(site, "SendInvitation:") < strings.Index(site, "SendReset:") ||
+					!strings.Contains(site, "SendReset:") {
+					t.Error("SendInvitation does not sit after SendReset in site.go")
 				}
-				if got := strings.Count(server, "auth.NewBunStore(db, auth.WithUserCreatedHook(orgs.PersonalOrganizationHook()))"); got != 1 {
-					t.Errorf("server builds %d hooked auth stores, want 1", got)
-				}
-				if got := strings.Count(services, "auth.NewBunStore(db, auth.WithUserCreatedHook(orgs.PersonalOrganizationHook()))"); got != 1 {
-					t.Errorf("services.go builds %d hooked auth stores, want 1", got)
-				}
-				if strings.Count(server+services, "auth.NewBunStore(") != 2 {
-					t.Error("an auth store is built somewhere other than the server and openAuth")
+				// The server and the management commands build their auth store with
+				// the same options, declared once.
+				if got := strings.Count(server+site+services, "orgs.PersonalOrganizationHook()"); got != 1 {
+					t.Errorf("the personal organization hook is named %d times, want 1", got)
 				}
 			} else {
 				if strings.Contains(marker, "orgs") {
 					t.Errorf("marker %q mentions orgs", marker)
 				}
 				for name, content := range map[string]string{
-					"apps.go": apps, "settings.go": settings, "cmd/server/main.go": server, "services.go": services,
+					"apps.go": apps, "settings.go": settings, "cmd/server/main.go": server, "services.go": services, "site.go": site,
 				} {
 					if strings.Contains(content, "orgs") || strings.Contains(content, "ORGS_") ||
 						strings.Contains(content, "AUTH_STORE_OPTIONS") || strings.Contains(content, "invitation") {
@@ -142,11 +138,23 @@ func TestStartProjectGeneratesEveryShapeWithOrWithoutOrganizations(t *testing.T)
 					t.Error("apps.go lists orgs.App")
 				}
 			}
-			// The server's imports stay in two groups: standard library, then the rest.
-			if !strings.Contains(server, "\t\"time\"\n\n\t") {
+			// How the server starts is the framework's.
+			if !strings.Contains(server, "os.Exit(web.Main(configuredproject.Site))") {
+				t.Errorf("cmd/server/main.go does not hand the project to web.Main:\n%s", server)
+			}
+			// The imports stay in two groups: standard library, then the rest.
+			if !strings.Contains(server, "\t\"os\"\n\n\t") {
 				t.Errorf("cmd/server/main.go lost the blank line after the standard-library imports:\n%s", server)
 			}
-			// Both shapes register the auth app and build one hook-free-or-hooked store pair.
+			// Nobody has to look for the switch that closes sign-up.
+			if !strings.Contains(site, "DisableSignup: false,") {
+				t.Errorf("site.go does not show DisableSignup:\n%s", site)
+			}
+			if strings.Contains(server+site, "auth.NewBunStore(") ||
+				!strings.Contains(services, "auth.NewBunStore(db, AuthStoreOptions()...)") {
+				t.Error("an auth store is built somewhere other than openAuth, or without the project's options")
+			}
+			// Both shapes register the auth app.
 			if !strings.Contains(apps, "auth.App,") {
 				t.Errorf("apps.go does not list auth.App:\n%s", apps)
 			}
@@ -523,7 +531,7 @@ func TestGeneratedCheckAndServerRefuseInvalidOrganizationRoles(t *testing.T) {
 	if err == nil {
 		t.Fatalf("the server started with bad roles:\n%s", serverOutput)
 	}
-	if !strings.Contains(string(serverOutput), `"nodot"`) || strings.Contains(string(serverOutput), "Starting development server") {
+	if !strings.Contains(string(serverOutput), `"nodot"`) || strings.Contains(string(serverOutput), "Listening on") {
 		t.Fatalf("server output:\n%s", serverOutput)
 	}
 }
@@ -612,9 +620,12 @@ func TestGeneratedServerWithoutOrganizationsRegistersNoOrganizationRoutes(t *tes
 	manage(t, root, "", nil, "migrate")
 	server := startGeneratedServer(t, root, nil)
 
-	// The framework owns none of these without organizations; a project is
-	// free to register its own "/".
-	for _, path := range []string{"/", "/orgs/", "/o/root/", "/o/root/members/", "/invitations/abc/"} {
+	// The framework owns none of these without organizations. "/" is the home
+	// page generated into the project.
+	if response, body := server.get(t, "/"); response.StatusCode != http.StatusOK || !strings.Contains(body, "<h1>bookshelf</h1>") {
+		t.Errorf("GET / = %d, want the generated home page\n%s", response.StatusCode, body)
+	}
+	for _, path := range []string{"/orgs/", "/o/root/", "/o/root/members/", "/invitations/abc/"} {
 		if response, body := server.get(t, path); response.StatusCode != http.StatusNotFound {
 			t.Errorf("GET %s = %d, want 404 in a project without organizations\n%s", path, response.StatusCode, body)
 		}

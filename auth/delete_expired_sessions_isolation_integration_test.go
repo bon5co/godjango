@@ -64,7 +64,7 @@ func TestR3F4DeleteExpiredSessionsDoesNotFailWhenARequestDeletedTheRowFirst(t *t
 			store := auth.NewBunStore(db)
 
 			past := time.Now().Add(-time.Hour)
-			if err := store.SaveSession(ctx, auth.StoredSession{Key: "dead", Data: []byte("x"), ExpiresAt: past}); err != nil {
+			if err := store.CreateSession(ctx, auth.StoredSession{Key: "dead", Data: []byte("x"), ExpiresAt: past}); err != nil {
 				t.Fatal(err)
 			}
 

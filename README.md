@@ -17,10 +17,10 @@ There is no automatic admin. That is deliberate, see
 
 ## Quickstart
 
-Requires Go 1.26.5 or newer.
+Requires Go 1.26.12 or newer.
 
 ```bash
-go install github.com/bon5co/godjango/cmd/godjango@main
+go install github.com/bon5co/godjango/cmd/godjango@latest
 
 godjango startproject --db sqlite bookshelf
 cd bookshelf
@@ -31,7 +31,9 @@ godjango createsuperuser --username root --email root@example.com
 godjango runserver
 ```
 
-Then open <http://127.0.0.1:8000/accounts/login/>. A SQLite project stores its
+Then open <http://127.0.0.1:8000/accounts/login/>. Anybody can create an account
+at `/accounts/signup/` until the project sets `DisableSignup` in
+`internal/project/site.go`. A SQLite project stores its
 data in `./db.sqlite` by default. Leave out `--db sqlite` to create a
 PostgreSQL project, which requires `DATABASE_URL`.
 
@@ -55,6 +57,10 @@ A generated project contains:
   `RuntimeSettings` at the bottom lists the per-deployment values:
   `DATABASE_URL`, `SESSION_SECRET`, `DEBUG`, `PORT` and
   `TRUST_PROXY_HEADERS`.
+- `internal/project/site.go` describes the server to the framework: `cmd/server`
+  hands it to `web.Main`.
+- `internal/project/home.go` is the page at `/` of a project without
+  organizations.
 - `internal/project/apps.go` and `commands.go` are the explicit app and
   command registries. There is no package scanning or `init` registration.
 - `apps/` holds the applications created with `godjango startapp`.
@@ -74,13 +80,14 @@ godjango runserver
 godjango test
 ```
 
-`godjango test` runs exactly `go test ./...`. It opens no database and enables
-no build tags. See [management CLI](docs/management-cli.md).
+`godjango test` runs exactly `go test ./...`, and adds `./...` to flags given
+without a package. It opens no database and enables no build tags. See [management CLI](docs/management-cli.md).
 
 ## Documentation
 
 | Topic | Document |
 | --- | --- |
+| Moving a project to v1.0.0 | [upgrading](docs/upgrading.md) |
 | Product scope and boundaries | [architecture](docs/architecture.md) |
 | Typed environment declarations and `.env` | [environment](docs/environment.md) |
 | Settings file and app registry | [projects](docs/projects.md) |
@@ -119,5 +126,11 @@ GODJANGO_TEST_DATABASE_URL=postgres://... go test -tags=e2e -count=1 ./...
 
 Every gate CI runs is also available locally through `scripts/ci.sh <gate>`.
 See [continuous integration](docs/ci.md).
+
+## Licence
+
+<!-- RULING(Handler 2026-12-23): MIT, Copyright (c) 2026 bon5.co -->
+
+GoDjangGo is released under the [MIT licence](LICENSE).
 
 Third-party notices: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

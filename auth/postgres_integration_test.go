@@ -322,7 +322,7 @@ func TestSessionPersistenceRoundTripUpdateDeleteAndExpiry(t *testing.T) {
 		Data:      []byte("first"),
 		ExpiresAt: now.Add(time.Hour),
 	}
-	if err := store.SaveSession(ctx, session); err != nil {
+	if err := store.CreateSession(ctx, session); err != nil {
 		t.Fatalf("SaveSession() error = %v", err)
 	}
 	loaded, err := store.StoredSession(ctx, key)
@@ -334,7 +334,7 @@ func TestSessionPersistenceRoundTripUpdateDeleteAndExpiry(t *testing.T) {
 	}
 
 	session.Data = []byte("updated")
-	if err := store.SaveSession(ctx, session); err != nil {
+	if err := store.UpdateSession(ctx, session); err != nil {
 		t.Fatalf("updating SaveSession() error = %v", err)
 	}
 	loaded, err = store.StoredSession(ctx, key)
@@ -349,7 +349,7 @@ func TestSessionPersistenceRoundTripUpdateDeleteAndExpiry(t *testing.T) {
 	}
 
 	expiredKey := uniqueAuthValue(t, "expired")
-	if err := store.SaveSession(ctx, auth.StoredSession{
+	if err := store.CreateSession(ctx, auth.StoredSession{
 		Key:       expiredKey,
 		Data:      []byte("expired"),
 		ExpiresAt: now.Add(-time.Second),

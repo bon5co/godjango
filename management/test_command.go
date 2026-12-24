@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -69,23 +70,68 @@ func DiscoverProject(start string) (string, error) {
 	}
 }
 
-// UnitTestArguments translates only GoDjangGo's optional "--" separator. All
-// other arguments remain Go tool arguments.
+// UnitTestArguments removes GoDjangGo's optional "--" separator and adds ./...
+// when the arguments name no package. All other arguments remain Go tool
+// arguments, and nothing from -args on is looked at.
 func UnitTestArguments(args []string) []string {
-	if len(args) == 0 {
-		return []string{"test", "./..."}
-	}
-	result := make([]string, 1, len(args)+1)
-	result[0] = "test"
+	rest := make([]string, 0, len(args))
 	removedSeparator := false
-	for _, arg := range args {
+	for index, arg := range args {
+		if isArgsFlag(arg) {
+			rest = append(rest, args[index:]...)
+			break
+		}
 		if arg == "--" && !removedSeparator {
 			removedSeparator = true
 			continue
 		}
-		result = append(result, arg)
+		rest = append(rest, arg)
 	}
-	return result
+	result := append([]string{"test"}, rest...)
+	if namesPackage(rest) {
+		return result
+	}
+	// go test accepts -C only as its first flag.
+	position := 1
+	switch {
+	case len(rest) > 1 && rest[0] == "-C":
+		position = 3
+	case len(rest) > 0 && strings.HasPrefix(rest[0], "-C="):
+		position = 2
+	}
+	return slices.Insert(result, position, "./...")
+}
+
+// testSwitches are the flags of go build and go test that take no value.
+var testSwitches = map[string]bool{
+	"v": true, "race": true, "short": true, "json": true, "cover": true,
+	"failfast": true, "benchmem": true, "c": true, "n": true, "x": true,
+	"a": true, "work": true, "trimpath": true, "msan": true, "asan": true,
+	"fullpath": true, "linkshared": true, "modcacherw": true,
+}
+
+// namesPackage reports whether args hold a package, as opposed to flags and
+// their values.
+func namesPackage(args []string) bool {
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		if arg == "--" || isArgsFlag(arg) {
+			return false
+		}
+		if !strings.HasPrefix(arg, "-") {
+			return true
+		}
+		name := strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-")
+		if !strings.Contains(name, "=") && !testSwitches[name] {
+			// The next argument is the value of this flag.
+			index++
+		}
+	}
+	return false
+}
+
+func isArgsFlag(arg string) bool {
+	return arg == "-args" || arg == "--args"
 }
 
 // RunUnitTests discovers the project and delegates to the Go test runner. It

@@ -10,10 +10,12 @@ HTMX requests:
 - [Alpine CSP v3.15.12](https://github.com/alpinejs/alpine/tree/v3.15.12/packages/csp)
   is limited to transient disclosure, dropdown, tab, and modal state.
 
-`view.Render` wraps a component in `view.Layout` for an ordinary request and
-returns the same component as a fragment when `HX-Request: true`. It varies
-caches on that header. `PushURL` becomes `HX-Push-Url` only for an HTMX
-response.
+`view.Render` returns the component alone to a request of HTMX that swaps it
+into a part of the page, which `view.WantsFragment` reports. Every other
+request, a boosted and a history-restore one included, gets the whole document:
+the component inside `view.Layout`. It varies caches on `HX-Request`,
+`HX-Boosted` and `HX-History-Restore-Request`. `PushURL` becomes `HX-Push-Url`
+only for a request of HTMX.
 
 ```go
 err := view.Render(response, request, view.RenderOptions{
@@ -32,14 +34,32 @@ request header. Cookie and form-token validation still happens on the server.
 
 `view.FlashMessages` and `view.Pagination` provide accessible defaults. Apps
 can compose or replace these exported components; no template lookup or global
-override registry is hidden behind them.
+override registry is hidden behind them. `view.Link`, `view.LinkWithNote` and
+`view.Pagination` put only `http`, `https`, `mailto`, `tel` and relative
+addresses into `href`; any other address is replaced by a harmless one.
 
 ## Assets
 
 `web.NewRouter` serves framework assets under `/static/godjango/`. They are
-version-pinned, embedded in the Go binary, protected by content hashes, and
-served with immutable one-year caching. There is no `collectstatic` step and no
-runtime CDN dependency.
+version-pinned and embedded in the Go binary. There is no `collectstatic` step
+and no runtime CDN dependency.
+
+The layout links each asset under an address that carries a hash of its content,
+served with `public, max-age=31536000, immutable`. `view.AssetURL` returns that
+address for `godjango.css`, `godjango.js`, `htmx-2.0.9.min.js` and
+`alpine-3.15.12.min.js`:
+
+```go
+stylesheet := view.AssetURL("godjango.css")
+```
+
+The address without the hash, such as `/static/godjango/godjango.css`, answers
+too, with `Cache-Control: no-cache` and an `ETag`, and `304` for a matching
+`If-None-Match`.
+
+`godjango.css` holds the rules htmx would add itself for its indicators, and
+`godjango.js` tells htmx not to add them, which the default policy would refuse.
+An `htmx-config` meta element of the application is still read, and wins.
 
 The Alpine artifact is the CSP build. The default `default-src 'self'` policy
 therefore remains strict; applications do not need `unsafe-eval`.
@@ -69,13 +89,13 @@ themselves and linking it:
 err := view.Render(response, request, view.RenderOptions{
     Title:       "Shelf",
     Content:     shelf.Page(rows),
-    Stylesheets: []string{"/static/stillworks/app.css"},
+    Stylesheets: []string{"/static/bookshelf/app.css"},
 })
 ```
 
 The URLs must be same-origin, which is what the policy already permits; a CDN
 host would need the policy widened and is not supported. `Stylesheets` is
-ignored for an HTMX fragment response, which has no head to link into.
+ignored for a fragment response, which has no head to link into.
 
 ## Application scripts
 
@@ -87,13 +107,13 @@ serves a file and names it:
 err := view.Render(response, request, view.RenderOptions{
     Title:   "Shelf",
     Content: shelf.Page(rows),
-    Scripts: []string{"/static/stillworks/app.js"},
+    Scripts: []string{"/static/bookshelf/app.js"},
 })
 ```
 
 Scripts load with `defer`, after the framework's own htmx, Alpine and
 `godjango.js`, so an application script can rely on those being defined. Like
-stylesheets they must be same-origin, and they are ignored for an HTMX fragment.
+stylesheets they must be same-origin, and they are ignored for a fragment.
 
 ## Head metadata
 
@@ -105,20 +125,20 @@ that would be a hole through the same policy the rest of the head maintains.
 
 ```go
 err := view.Render(response, request, view.RenderOptions{
-    Title:   "Keyless LLM registry",
-    Content: registry.Page(rows),
+    Title:   "Books",
+    Content: shelf.Page(rows),
     Meta: view.Meta{
-        Description: "Every keyless LLM endpoint, probed hourly.",
-        Canonical:   "/llm/",
+        Description: "Every book on the shelf, updated hourly.",
+        Canonical:   "/books/",
         Icon: view.Icon{
-            Href:       "/static/stillworks/icon.a1b2c3.svg",
+            Href:       "/static/bookshelf/icon.a1b2c3.svg",
             Type:       "image/svg+xml",
-            AppleTouch: "/static/stillworks/apple-touch-icon.a1b2c3.png",
+            AppleTouch: "/static/bookshelf/apple-touch-icon.a1b2c3.png",
         },
         Social: view.Social{
-            Image:    "/static/stillworks/card.a1b2c3.png",
-            ImageAlt: "The stillworks registry",
-            SiteName: "stillworks",
+            Image:    "/static/bookshelf/card.a1b2c3.png",
+            ImageAlt: "The bookshelf catalogue",
+            SiteName: "bookshelf",
         },
         Origin: settings.SiteOrigin,
     },
@@ -168,7 +188,7 @@ the server's — names those origins on the security middleware:
 ```go
 web.SecurityHeaders(web.SecurityHeadersConfig{
     HTTPS:          !settings.Debug,
-    ConnectSources: []string{"https://api.llm7.io", "https://text.pollinations.ai"},
+    ConnectSources: []string{"https://api.example.com", "https://text.example.com"},
 })
 ```
 

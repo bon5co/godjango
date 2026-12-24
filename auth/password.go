@@ -11,6 +11,12 @@ import (
 	"strings"
 )
 
+// derive is PBKDF2 with SHA-256, behind every hash made or checked here. Tests
+// of this package replace it to count the iterations spent.
+var derive = func(password string, salt []byte, iterations, length int) ([]byte, error) {
+	return pbkdf2.Key(sha256.New, password, salt, iterations, length)
+}
+
 const (
 	passwordAlgorithm  = "pbkdf2_sha256"
 	passwordIterations = 1_800_000
@@ -35,7 +41,7 @@ func (h *PasswordHasher) Encode(raw *string) (string, error) {
 	}
 
 	salt := rand.Text()
-	derived, err := pbkdf2.Key(sha256.New, *raw, []byte(salt), passwordIterations, sha256.Size)
+	derived, err := derive(*raw, []byte(salt), passwordIterations, sha256.Size)
 	if err != nil {
 		return "", fmt.Errorf("derive password hash: %w", err)
 	}
@@ -73,7 +79,7 @@ func (h *PasswordHasher) Check(raw *string, encoded string) (PasswordCheck, erro
 		return PasswordCheck{}, nil
 	}
 
-	derived, err := pbkdf2.Key(sha256.New, *raw, []byte(parts[2]), iterations, len(expected))
+	derived, err := derive(*raw, []byte(parts[2]), iterations, len(expected))
 	if err != nil {
 		return PasswordCheck{}, fmt.Errorf("derive password hash: %w", err)
 	}
@@ -82,6 +88,19 @@ func (h *PasswordHasher) Check(raw *string, encoded string) (PasswordCheck, erro
 		OK:          ok,
 		NeedsUpdate: ok && iterations != passwordIterations,
 	}, nil
+}
+
+// spendRest does the iterations by which checking a password against encoded, a
+// hash that Check has read, falls short of the current strength. With the check
+// that is the work of one hash, no more.
+func (h *PasswordHasher) spendRest(password, encoded string) error {
+	parts := strings.Split(encoded, "$")
+	iterations, err := strconv.Atoi(parts[1])
+	if err != nil || iterations >= passwordIterations {
+		return err
+	}
+	_, err = derive(password, []byte(parts[2]), passwordIterations-iterations, sha256.Size)
+	return err
 }
 
 func (h *PasswordHasher) IsUsable(encoded string) bool {

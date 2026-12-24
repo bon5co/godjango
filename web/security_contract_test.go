@@ -354,14 +354,14 @@ func TestSecurityHeadersWidenOnlyConnectSource(t *testing.T) {
 			response.WriteHeader(http.StatusNoContent)
 		}),
 		SecurityHeaders(SecurityHeadersConfig{
-			ConnectSources: []string{"https://api.llm7.io", "https://text.pollinations.ai"},
+			ConnectSources: []string{"https://api.example.com", "https://text.example.com"},
 		}),
 	)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "https://example.com/", nil))
 
 	policy := response.Header().Get("Content-Security-Policy")
-	want := "default-src 'self'; connect-src 'self' https://api.llm7.io https://text.pollinations.ai"
+	want := "default-src 'self'; connect-src 'self' https://api.example.com https://text.example.com"
 	if policy != want {
 		t.Fatalf("policy = %q, want %q", policy, want)
 	}
@@ -393,11 +393,11 @@ func TestSecurityHeadersKeepDefaultPolicyWithoutConnectSources(t *testing.T) {
 // intended. Failing at construction puts the error where the mistake is.
 func TestSecurityHeadersRejectMalformedConnectSources(t *testing.T) {
 	for _, source := range []string{
-		"https://api.llm7.io/v1/chat",
-		"api.llm7.io",
-		"https://*.llm7.io",
-		"https://api.llm7.io; script-src *",
-		"ftp://api.llm7.io",
+		"https://api.example.com/v1/chat",
+		"api.example.com",
+		"https://*.example.com",
+		"https://api.example.com; script-src *",
+		"ftp://api.example.com",
 		"",
 	} {
 		t.Run(source, func(t *testing.T) {
@@ -422,6 +422,6 @@ func TestSecurityHeadersRefuseConnectSourcesBesideAWholePolicy(t *testing.T) {
 	}()
 	SecurityHeaders(SecurityHeadersConfig{
 		ContentSecurityPolicy: "default-src 'none'",
-		ConnectSources:        []string{"https://api.llm7.io"},
+		ConnectSources:        []string{"https://api.example.com"},
 	})
 }

@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GO_VERSION: 1.26.5
+  GO_VERSION: 1.26.12
 
 defaults:
   run:
@@ -40,6 +40,8 @@ jobs:
         run: scripts/ci.sh dependencies 2>&1 | tee test-results/logs/dependencies.log
       - name: Licenses
         run: scripts/ci.sh licenses 2>&1 | tee test-results/logs/licenses.log
+      - name: Vulnerabilities
+        run: scripts/ci.sh vulnerabilities 2>&1 | tee test-results/logs/vulnerabilities.log
       - name: Build
         run: scripts/ci.sh build 2>&1 | tee test-results/logs/build.log
       - name: Vet
@@ -66,6 +68,8 @@ jobs:
             go.sum
             e2e/go.sum
       - run: mkdir -p test-results/logs
+      - name: Install expect
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends expect
       - name: Race-enabled unit tests
         run: scripts/ci.sh race 2>&1 | tee test-results/logs/race.log
       - name: Upload failure logs

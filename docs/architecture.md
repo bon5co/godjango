@@ -22,24 +22,25 @@ The complete user system remains inside scope.
 
 ## User-system boundary
 
-The `auth` package will own:
+The `auth` package owns:
 
 - default Bun user, group, and permission models
 - username and email normalization
-- configurable password hashers and transparent upgrades
-- authentication backend composition
+- Django-compatible PBKDF2 password hashes, with a report of those made with
+  fewer iterations
 - inactive-user policy
 - direct and group permissions
 - anonymous-user behavior
 - session login, logout, rotation, and invalidation
 - password reset tokens
-- login, password-change, and password-reset forms
-- request authentication and authorization middleware
-- `createsuperuser` and `changepassword` commands
 
-The package must expose behavior, not Bun internals. Applications may replace
-the authentication backend, but the default Bun-backed system must work without
-configuration beyond a database connection and secret key.
+The `web` package owns the login, signup, password-change and password-reset
+pages and the request authentication and authorization middleware. The
+`createsuperuser` and `changepassword` commands are part of `management`.
+
+The package exposes behavior, not Bun internals. Applications may replace
+the authentication backend (`web.AuthBackend`), and the default Bun-backed
+system works without configuration beyond a database connection and secret key.
 
 ## Frontend ownership
 

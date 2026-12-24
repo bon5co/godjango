@@ -27,8 +27,9 @@ func lifecycleApplyErrors(form *view.FormData, errs map[string][]string) {
 }
 
 // lifecycleRenderPage renders a page of components with status 422 when
-// invalid, 200 otherwise. An HTMX request gets only the form that failed, to
-// swap in place, as the auth forms do.
+// invalid, 200 otherwise. A refused form that htmx swaps in place gets only the
+// form that was posted, as the auth forms do; a page asked for, over htmx too,
+// is sent whole.
 func lifecycleRenderPage(
 	response http.ResponseWriter, request *http.Request,
 	title string, invalid bool, fragment *view.FormData, components ...templ.Component,
@@ -37,7 +38,7 @@ func lifecycleRenderPage(
 	if invalid {
 		status = http.StatusUnprocessableEntity
 	}
-	if view.IsHTMX(request) && fragment != nil {
+	if view.WantsFragment(request) && invalid && fragment != nil {
 		response.Header().Set("X-CSRF-Token", web.CSRFToken(request))
 		err := view.Render(response, request, view.RenderOptions{
 			Title:       title,
@@ -120,8 +121,8 @@ func lifecycleRenderSettings(response http.ResponseWriter, request *http.Request
 			view.Form(form),
 		)
 	}
-	// An HTMX request swaps the form that was posted: the delete form when it
-	// has errors, the rename form otherwise.
+	// The form that was posted, which htmx swaps: the delete form when it has
+	// errors, the rename form otherwise.
 	fragment := &rename
 	if removal != nil && len(state.deleteErrors) > 0 {
 		fragment = removal

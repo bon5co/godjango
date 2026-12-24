@@ -13,8 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/joho/godotenv"
 )
 
 var ErrInvalidEnvironment = errors.New("godjango env: invalid environment")
@@ -52,7 +50,8 @@ type Declaration struct {
 	defaultValue any
 }
 
-// Required declares a variable that must exist.
+// Required declares a variable that must have a value: one that is empty or
+// only white space is as good as missing.
 func Required[T any](name string, target *T) Declaration {
 	return Declaration{name: name, target: target, required: true}
 }
@@ -102,7 +101,9 @@ func WithoutDotEnv() Option {
 	}
 }
 
-// Load validates all declarations before assigning any destination.
+// Load validates all declarations before assigning any destination. Values come
+// from the process environment first, then from the .env file, where a dollar
+// sign is an ordinary character.
 func (s *Schema) Load(options ...Option) error {
 	workingDirectory, err := os.Getwd()
 	if err != nil {
@@ -120,7 +121,7 @@ func (s *Schema) Load(options ...Option) error {
 	values := make(map[string]string)
 	if config.loadDotEnv {
 		path := filepath.Join(config.workingDirectory, ".env")
-		dotEnv, readErr := godotenv.Read(path)
+		dotEnv, readErr := readDotEnv(path)
 		switch {
 		case readErr == nil:
 			for name, value := range dotEnv {
@@ -187,6 +188,14 @@ func (s *Schema) validate(values map[string]string) ([]func(), []error) {
 				continue
 			}
 			assignments = append(assignments, assignment)
+			continue
+		}
+
+		if declaration.required && strings.TrimSpace(raw) == "" {
+			validationErrors = append(
+				validationErrors,
+				fmt.Errorf("%s is required: it is set but empty", declaration.name),
+			)
 			continue
 		}
 

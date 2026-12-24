@@ -26,6 +26,9 @@ var voidElements = map[string]bool{
 
 var rawTextElements = map[string]bool{"script": true, "style": true}
 
+// textElements hold text and entities but no elements.
+var textElements = map[string]bool{"textarea": true, "title": true}
+
 // Attr returns an attribute's value, or "" when it is absent.
 func (node *Node) Attr(name string) string {
 	if node == nil {
@@ -154,13 +157,21 @@ func parseHTML(source string) *Node {
 			if voidElements[element.Tag] || selfClosing {
 				continue
 			}
-			if rawTextElements[element.Tag] {
-				closing := "</" + element.Tag
-				end := strings.Index(strings.ToLower(source[position:]), closing)
+			if rawTextElements[element.Tag] || textElements[element.Tag] {
+				end := indexFold(source[position:], "</"+element.Tag)
 				if end < 0 {
 					return root
 				}
-				element.Children = append(element.Children, &Node{Data: source[position : position+end], Parent: element})
+				data := source[position : position+end]
+				if textElements[element.Tag] {
+					if element.Tag == "textarea" {
+						// A line break right after the start tag is not part
+						// of the text.
+						data = strings.TrimPrefix(strings.TrimPrefix(data, "\r"), "\n")
+					}
+					data = html.UnescapeString(data)
+				}
+				element.Children = append(element.Children, &Node{Data: data, Parent: element})
 				position += end
 				close := strings.IndexByte(source[position:], '>')
 				if close < 0 {
@@ -173,6 +184,17 @@ func parseHTML(source string) *Node {
 		}
 	}
 	return root
+}
+
+// indexFold is strings.Index without regard to case, with an offset into text
+// as it is.
+func indexFold(text, part string) int {
+	for index := 0; index+len(part) <= len(text); index++ {
+		if strings.EqualFold(text[index:index+len(part)], part) {
+			return index
+		}
+	}
+	return -1
 }
 
 // parseStartTag parses "<name attr=value ...>" at the start of source and

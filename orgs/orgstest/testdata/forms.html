@@ -1,0 +1,71 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>forms</title></head>
+<body>
+<form action="/select" method="post">
+  <select name="marked"><option value="a">A</option><option value="b" selected>B</option></select>
+  <select name="unmarked"><option value="a">A</option><option value="b">B</option></select>
+  <select name="text"><option selected>
+      Two   words </option></select>
+  <select name="empty"><option value="">choose</option><option value="b">B</option></select>
+  <select name="twice"><option value="a" selected>A</option><option value="c" selected>C</option></select>
+  <select name="skips"><option value="a" disabled>A</option><option value="b">B</option></select>
+  <select name="grouped"><optgroup label="old" disabled><option value="a">A</option></optgroup><optgroup label="new"><option value="c">C</option></optgroup></select>
+  <select name="none"></select>
+  <select name="off"><option value="a" selected disabled>A</option><option value="b">B</option></select>
+  <select name="listed" size="3"><option value="a">A</option></select>
+  <select name="many" multiple><option value="a" selected>A</option><option value="b">B</option><option value="c" selected>C</option><option value="d" selected disabled>D</option></select>
+  <select name="nothing" multiple><option value="a">A</option></select>
+  <select name="hollow"><option value="a" disabled>A</option></select>
+</form>
+<form action="/textarea" method="post">
+  <textarea name="note">
+first &lt;b&gt; &amp; &quot;quoted&quot;
+
+  indented
+</textarea>
+  <textarea name="blank"></textarea>
+</form>
+<form action="/checks" method="post">
+  <input type="checkbox" name="ticked" checked>
+  <input type="checkbox" name="clear" value="x">
+  <input type="checkbox" name="valued" value="yes" checked>
+  <input type="checkbox" name="unvalued">
+  <input type="checkbox" name="many" value="1" checked>
+  <input type="checkbox" name="many" value="2">
+  <input type="CHECKBOX" name="many" value="3" checked>
+  <input type="radio" name="colour" value="red" checked>
+  <input type="radio" name="colour" value="blue" checked>
+  <input type="radio" name="colour" value="green">
+  <input type="radio" name="size" value="" checked>
+  <input type="radio" name="shape" value="round">
+  <input type="radio" name="shape" value="square">
+  <input type="hidden" name="both" value="0">
+  <input type="checkbox" name="both" value="1" checked>
+</form>
+<form action="/disabled" method="post">
+  <input name="off" value="x" disabled>
+  <select name="choice" disabled><option value="a">A</option></select>
+  <textarea name="words" disabled>x</textarea>
+  <input type="checkbox" name="box" checked disabled>
+  <input type="hidden" name="secret" value="s" disabled>
+  <fieldset disabled>
+    <input name="inside" value="i">
+    <legend><input name="inlegend" value="l"></legend>
+    <legend><input name="second" value="2"></legend>
+  </fieldset>
+  <input name="kept" value="k">
+  <button name="never" value="n" disabled>Off</button>
+</form>
+<form action="/buttons" method="post">
+  <button type="button" name="plain" value="p">Plain</button>
+  <input type="reset" name="reset" value="r">
+  <input type="button" name="press" value="b">
+  <input name="query" value="q">
+  <button name="action" value="save">Save</button>
+  <button name="action" value="delete">Delete</button>
+  <input type="submit" name="go" value="Go">
+  <input type="file" name="upload">
+</form>
+</body>
+</html>

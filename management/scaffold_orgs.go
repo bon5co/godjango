@@ -35,57 +35,48 @@ func projectUsesOrgs(root string) bool {
 }
 
 // applyOrgsTemplate fills the organization placeholders of a generated file:
-// with the organization wiring when the project has organizations, with
-// nothing otherwise, so a project without them carries no trace of the feature.
-// A placeholder alone on its line takes the line's newline with it.
+// with the organization wiring when the project has organizations, and without
+// a trace of the feature otherwise. A placeholder alone on its line takes the
+// line's newline with it.
 func applyOrgsTemplate(content string, enabled bool) string {
-	for placeholder, replacement := range orgsPlaceholders {
-		if !enabled {
-			replacement = ""
+	for _, placeholder := range orgsPlaceholders {
+		replacement := placeholder.without
+		if enabled {
+			replacement = placeholder.with
 		}
-		content = strings.ReplaceAll(content, placeholder+"\n", replacement)
-		content = strings.ReplaceAll(content, placeholder, replacement)
+		content = strings.ReplaceAll(content, placeholder.name+"\n", replacement)
+		content = strings.ReplaceAll(content, placeholder.name, replacement)
 	}
 	return content
 }
 
-var orgsPlaceholders = map[string]string{
-	"AUTH_STORE_OPTIONS": ", auth.WithUserCreatedHook(orgs.PersonalOrganizationHook())",
+// orgsPlaceholder is one place where the generated files differ. A replacement
+// ends in a newline, or is empty.
+type orgsPlaceholder struct {
+	name, with, without string
+}
 
-	"ORGS_SERVER_STD_IMPORTS": "\t\"log/slog\"\n",
-	"ORGS_SERVER_IMPORT":      "\t\"github.com/bon5co/godjango/orgs\"\n",
-	"ORGS_SERVER_CHECK": `	// The roles declared in settings.go are validated before anything listens:
-	// a bad entry stops the server here, naming the entry.
-	if err := configured.Check(context.Background()); err != nil {
-		exit(err)
-	}
+var orgsPlaceholders = []orgsPlaceholder{
+	{name: "ORGS_IMPORT", with: "\t\"github.com/bon5co/godjango/orgs\"\n"},
+	{name: "ORGS_APP", with: "\t\torgs.App,\n"},
+	{name: "ORGS_COMMANDS_SERVICES", with: "\tservices := Services()\n"},
+	{name: "ORGS_COMMANDS", with: "\tregistered = append(registered, orgs.Commands(services)...)\n"},
+	{
+		name:    "ORGS_SITE_STD_IMPORT",
+		with:    "\t\"log/slog\"\n",
+		without: "\t\"net/http\"\n",
+	},
+	{
+		name: "ORGS_AUTH_STORE_OPTIONS",
+		with: `	// Every new account gets a personal organization.
+	return []auth.StoreOption{auth.WithUserCreatedHook(orgs.PersonalOrganizationHook())}
 `,
-	"ORGS_SERVER_ROUTES": `	// Organizations: the root redirect, /orgs/, /o/{slug}/ and the invitation
-	// pages. SendInvitation sits next to SendReset above and is the one place
-	// to plug in real delivery; until then the accept link is only logged, so
-	// invitations work locally without mail.
-	orgHandlers, err := orgs.NewHandlers(orgs.Config{
-		Store: orgs.NewStore(db),
-		Roles: configuredproject.OrganizationRoles(),
-		SendInvitation: func(ctx context.Context, message orgs.InvitationMessage) error {
-			slog.InfoContext(
-				ctx,
-				"invitation created",
-				"organization", message.Organization.Slug,
-				"email", message.Email,
-				"url", message.URL,
-			)
-			return nil
-		},
-	})
-	if err != nil {
-		exit(err)
-	}
-	orgHandlers.Routes(router, configured, routerConfig.Services)
-`,
-
-	"ORGS_SETTINGS_IMPORT": "\t\"github.com/bon5co/godjango/orgs\"\n",
-	"ORGS_SETTINGS_FUNCS": `
+		without: "\treturn nil\n",
+	},
+	{name: "ORGS_ROUTES", with: generatedOrgsRoutes, without: generatedHomeRoutes},
+	{
+		name: "ORGS_SETTINGS_FUNCS",
+		with: `
 // OrganizationRoles declares the permissions this application grants to each
 // organization role, on top of the built-in organization permissions.
 //
@@ -110,6 +101,5 @@ func (Settings) OrganizationRoles() orgs.RolePermissions {
 	return OrganizationRoles()
 }
 `,
-
-	"ORGS_SERVICES_IMPORT": "\t\"github.com/bon5co/godjango/orgs\"\n",
+	},
 }

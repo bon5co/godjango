@@ -30,10 +30,11 @@ Rulings behind the design:
 | File | What changes |
 | --- | --- |
 | `.godjango` | gains the line `orgs=true`. `startapp` reads it. |
-| `internal/project/apps.go` | lists `auth.App`, then `orgs.App`, then the project's apps. `startapp` keeps this order when it regenerates the file. |
+| `internal/project/apps.go` | lists `auth.App`, then `orgs.App`, then the project's apps. `startapp` adds to the file and leaves the two first. |
 | `internal/project/settings.go` | gains `func OrganizationRoles() orgs.RolePermissions` (empty sets, with a comment on cumulative roles) and `func (Settings) OrganizationRoles()`, which lets `godjango check` read the declaration. |
-| `cmd/server/main.go` | builds the auth store with `auth.WithUserCreatedHook(orgs.PersonalOrganizationHook())`, calls `configured.Check` before listening, builds `orgs.NewHandlers` and calls `Routes`. |
-| `internal/project/services.go` | builds its auth store with the same hook (`openAuth`, used by `createsuperuser`, `changepassword` and app commands). |
+| `internal/project/site.go` | `AuthStoreOptions` returns `auth.WithUserCreatedHook(orgs.PersonalOrganizationHook())`; `Routes` of the site builds `orgs.NewHandlers` and calls `Routes`. |
+| `internal/project/services.go` | builds its auth store with the same options, for `createsuperuser`, `changepassword` and app commands. |
+| `internal/project/commands.go` | registers `orgs.Commands`, the `setorgowner` command. |
 
 Every place the generated project builds an auth store carries the hook, so each
 new user gets exactly one personal organization whether it was created by the
@@ -42,8 +43,9 @@ signup page, `godjango createsuperuser`, or an app calling
 manager from `management.ProjectServices.Auth`, which is built over the same
 hooked store.
 
-A project without `--orgs` does not register `/`; the framework only owns that
-route when organizations are on.
+In a project without `--orgs`, `/` is the project's own home page, in
+`internal/project/home.go`; the framework owns that route only when
+organizations are on.
 
 ### Invitation delivery
 
@@ -54,7 +56,7 @@ returns nil, so invitations work locally without mail:
 INFO invitation created organization=acme email=ana@example.com url=/invitations/<token>/
 ```
 
-It sits in `cmd/server/main.go` next to `SendReset`, with a comment saying where
+It sits in `internal/project/site.go`, with a comment saying where
 to plug in real delivery. The function receives an `orgs.InvitationMessage`
 (`Organization`, `Email`, `Role`, `InvitedBy`, `URL`); `URL` is the path, so a
 real sender prefixes the public origin.
@@ -70,7 +72,8 @@ failure path below, not the pages.
 ## Data model
 
 One migration, `20261220120000_orgs`, for PostgreSQL and SQLite. All columns are
-typed; there is no JSON column.
+typed; there is no JSON column. A second migration,
+`20261223120000_orgs_keep_an_owner`, adds a trigger on the users table.
 
 | Table | Columns |
 | --- | --- |
@@ -89,7 +92,15 @@ written as `slug = 'base' OR (slug >= 'base-' AND slug < 'base.')`, a range the
 unique index serves. Allocation reads only the matching slugs on both databases.
 
 Deleting a user at the database level removes their personal organization and
-their memberships. The framework ships no user-deletion feature.
+their memberships. The database refuses the delete when the user is the last
+active owner of another organization, whether or not the user is active
+themselves, and nothing is deleted. `orgs.IsLastOwner(err)` reports that refusal
+as well as `orgs.ErrLastOwner`. The framework ships no user-deletion feature.
+
+Delete users one per transaction, or retry on `40P01`. On PostgreSQL one
+`DELETE` of several users can meet a write of the store on one of them
+([transactions and locks](#transactions-and-locks)): PostgreSQL then ends one
+side with `40P01`, and nothing of that side is done.
 
 ## Roles and permissions
 
@@ -141,8 +152,16 @@ table-driven tests:
   `CanChangeRole`, `CanRemove`).
 - An admin may remove only members whose role is `member`. An owner may remove
   anyone, subject to the next rule.
-- An organization always keeps at least one owner. Demoting, removing or
-  leaving as the last owner is refused (`ErrLastOwner`).
+- An organization always keeps at least one active owner. Demoting, removing or
+  leaving as the last active owner is refused (`ErrLastOwner`), also when every
+  other owner is deactivated. A deactivated owner can be demoted or removed
+  while an active one remains. `ChangeMemberRole`, `RemoveMember` and
+  `LeaveOrganization` of the store refuse this whatever their `decide`
+  function says, and without one.
+- Deactivating a user is never refused. When an organization has nobody left who
+  can name an owner, `godjango setorgowner <organization-slug> <username>`
+  makes an active user an owner, member before or not
+  (`Store.SetOwner`).
 - In a personal organization the personal user is permanently an owner: the
   role cannot change, the user cannot be removed or leave, and the organization
   cannot be deleted. Everything else applies unchanged.
@@ -214,13 +233,13 @@ in order:
 Membership is read from the database on every request. A removed member's next
 request is a 404; a demoted member's next request has the new role.
 
-Recording the last-used organization makes a page view write the session row, so
-two requests of one session (two tabs, an htmx request the page fires) can write
-it at the same time. `web.SessionStore` writes through the
+Recording another last-used organization changes the session, so two requests of
+one session (two tabs, an htmx request the page fires) can write its row at the
+same time. `web.SessionStore` writes through the
 `web.PersistentSessionStore` it was given, always, so a type that wraps
-`*auth.BunStore` to seal or audit the session data has its own `SaveSession` and
-`DeleteSession` called. `auth.BunStore` itself runs `SaveSession`, `DeleteSession`
-and `DeleteExpiredSessions` in a transaction opened `READ COMMITTED` on PostgreSQL,
+`*auth.BunStore` to seal or audit the session data has its own `CreateSession`,
+`UpdateSession`, `ExtendSession` and `DeleteSession` called. `auth.BunStore`
+itself runs those four and `DeleteExpiredSessions` in a transaction opened `READ COMMITTED` on PostgreSQL,
 whatever the database's `default_transaction_isolation` is: the later write waits
 for the earlier one and applies, where `REPEATABLE READ` or `SERIALIZABLE` would
 fail it with `40001` and answer 500 for a page that rendered. (Inside a
@@ -236,9 +255,12 @@ and takes that transaction's isolation. SQLite runs the single statement as it i
 | `orgs.HasPermission(request, perm) bool` | true exactly when the request has a membership whose role's cumulative set holds `perm`. False for everything without a membership, superusers included. |
 | `orgs.RequirePermission(perm)` | middleware: no membership answers `404 not_found`, a membership without `perm` answers `403 permission_denied`. |
 | `orgs.RouteProvider` | `OrgRoutes(chi.Router, web.RuntimeServices)`. An app implementing it has its routes mounted inside `/o/{slug}`, after the middleware: `/books/` answers at `/o/{slug}/books/` and never at `/books/`. |
-| `orgs.Where(organization)` | `func(bun.QueryBuilder) bun.QueryBuilder` adding `<alias>.organization_id = ?`, for `ApplyQueryBuilder` on select, update and delete. |
+| `orgs.Where(organization)` | `func(bun.QueryBuilder) bun.QueryBuilder` scoping a query, for `ApplyQueryBuilder` on select, update and delete. See [scoping queries](#scoping-queries). |
+| `orgs.WhereGroup(organization, conditions)` | the same, with the conditions of the function kept together as one group. |
+| `orgs.Commands(services)` | the `setorgowner` management command. |
+| `orgs.IsLastOwner(err)` | whether an error says an organization would be left without an active owner. |
 | `orgs.PersonalOrganizationHook()` | the `auth.UserCreatedHook` that creates the personal organization and owner membership inside the user-creation transaction. |
-| `orgs.NewStore(db)` | queries and writes: `OrganizationBySlug`, `OrganizationByID`, `PersonalOrganization`, `Membership`, `UserMemberships`, `Members`, `CountOwners`, `SlugTaken`, `AddMembership`, `CreateOrganization`, `RunInTx` (`READ COMMITTED` on PostgreSQL, see Transactions and locks). |
+| `orgs.NewStore(db)` | queries and writes: `OrganizationBySlug`, `OrganizationByID`, `PersonalOrganization`, `Membership`, `UserMemberships`, `Members`, `CountOwners`, `SlugTaken`, `AddMembership`, `SetOwner`, `CreateOrganization`, `RunInTx` (`READ COMMITTED` on PostgreSQL, see Transactions and locks). |
 | `orgs.NewHandlers(orgs.Config{...})` | the built-in pages. `Config`: `Store`, `Roles`, `SendInvitation`, optional `Home`, optional `Now`. |
 | `orgs.LastOrganizationID`, `RememberOrganization`, `ForgetOrganization` | the session's last-used organization. |
 | `orgs.Allowed`, `orgs.Permissions`, `orgs.ValidateRoles` | the permission decision and the declaration check. |
@@ -250,13 +272,54 @@ func (App) OrgRoutes(router chi.Router, services web.RuntimeServices) {
 	router.With(orgs.RequirePermission("books.view_book")).Get("/books/", func(w http.ResponseWriter, r *http.Request) {
 		current, _ := orgs.Current(r)
 		var books []Book
-		err := db.NewSelect().Model(&books).
+		err := services.Database.Bun().NewSelect().Model(&books).
 			ApplyQueryBuilder(orgs.Where(current.Organization)).
 			Scan(r.Context())
-		// ...
+		if err != nil {
+			web.WriteError(w, r, http.StatusInternalServerError, "books_unavailable")
+			return
+		}
+		for _, book := range books {
+			_, _ = w.Write([]byte(book.ID + "\n"))
+		}
 	})
 }
 ```
+
+A UUID is written as 8-4-4-4-12, that in `{}` or behind `urn:uuid:`, or as 32
+hex digits. A `Store` method treats an id that is not a UUID like an id that
+does not exist, on both databases: `ErrNotFound`, or an empty list or 0. `AddMembership`,
+`CreateOrganization`, `CreateInvitation` and `AcceptInvitation` answer
+`ErrNotFound` for a user or organization that does not exist, too.
+
+### Scoping queries
+
+`orgs.Where` adds `<alias>.organization_id = ?` to a query. On a select it also
+replaces the table source of the model with the rows of the organization,
+`(SELECT * FROM <source> WHERE organization_id = ?) AS <alias>`, so no `Where`,
+`WhereOr` or `WhereGroup`, added before or after, reaches a row of another
+organization. The source being a subquery:
+
+- a select that already has a `ModelTableExpr` fails, and a `ModelTableExpr`
+  set after `Where` removes the scope of the source;
+- `GROUP BY` has to name every selected column;
+- a column that `SELECT *` leaves out, such as `rowid` on SQLite or `ctid` on
+  PostgreSQL, is not available.
+
+An update or a delete gets the condition only. It fails when a condition it
+already has is joined with `OR` outside a group. Put such conditions in
+`orgs.WhereGroup`, which gives `(conditions) AND organization_id = ?`:
+
+```go
+_, err := db.NewDelete().Model((*Book)(nil)).
+	ApplyQueryBuilder(orgs.WhereGroup(current.Organization, func(books bun.QueryBuilder) bun.QueryBuilder {
+		return books.Where("title = ?", title).WhereOr("author = ?", author)
+	})).
+	Exec(ctx)
+```
+
+An `OR` added to an update or a delete after `Where` or `WhereGroup` is not seen,
+and with it the query reaches rows of every organization.
 
 ### User-creation seam in `auth`
 
@@ -291,7 +354,9 @@ options.
 Every built-in page is a full HTML page rendered through `view.Render` with
 `view.NoStore`, built from `web/view` components. Every form carries the CSRF
 token. A validation failure re-renders with 422; a successful POST answers 303
-(HTMX requests get `HX-Redirect` and 204). Each page has an `<h1>` equal to its
+(HTMX requests get `HX-Redirect` and 204). A refused form that HTMX swaps in
+place gets the posted form alone; a page that is asked for, over HTMX too, is
+sent whole. `HEAD` answers like `GET`. Each page has an `<h1>` equal to its
 title. Anonymous requests to organization routes get
 `401 authentication_required`.
 
@@ -347,8 +412,8 @@ organization middleware and is the project's to complete, so it carries no
 - `POST /o/{slug}/members/{user_id}/remove/` needs `orgs.remove_member`; an
   admin removing a non-`member` is 403. Removing oneself here is 403; leaving
   uses the next route.
-- `POST /o/{slug}/leave/` (any member). The last owner and a personal owner get
-  422. Success clears the last-used organization if it was this one and
+- `POST /o/{slug}/leave/` (any member). The last active owner and a
+  personal owner get 422. Success clears the last-used organization if it was this one and
   redirects to `/orgs/`.
 
 Controls (role select, Remove, Leave) are rendered only where the caller may use
@@ -403,6 +468,8 @@ pending list, the accept page and the accept POST all apply it, so they always
 agree. An invitation is treated as invalid (404 `This invitation is no longer
 valid.`, and absent from the pending list) when
 
+- its inviter's account is deactivated (it works again when the account is active
+  again within the seven days),
 - its inviter is no longer a member of the organization (removed, or left),
 - its inviter no longer holds `orgs.invite_member` (demoted to `member`),
 - it is an `owner` invitation and its inviter is no longer an owner (an owner
@@ -433,20 +500,44 @@ true. Under `REPEATABLE READ` the snapshot would predate the lock and under
 `SERIALIZABLE` the second writer would fail with `40001`. SQLite has one
 writer at a time and takes no options.
 
-One lock order holds everywhere (S26b): **the organization row first, then the
-rows that hang off it** (memberships, invitations). `DeleteOrganization`'s
-`DELETE` locks the organization and then cascades to its children, so every
-write that touches a child takes the organization lock before its first child
-row:
+The writes of the store take their locks in one order (S26b): **user rows first,
+then the organization row, then the rows that hang off it** (memberships,
+invitations).
+Deleting a user locks the user's row before the database trigger locks the
+organizations they own, so every write of the store that refers to existing
+users locks those rows first: `SELECT ... FOR KEY SHARE` on `auth_users`, ordered
+by id, in a statement of its own. A write and a delete of its user therefore
+take turns. The one that comes second sees what the first did: a write finds the
+user gone (`ErrNotFound`), a delete counts the owners the write left.
+`DeleteOrganization`'s `DELETE` locks the organization and then cascades to its
+children, so every write that touches a child takes the organization lock before
+its first child row:
 
-| Write | Organization lock | Then |
-| --- | --- | --- |
-| change role, remove, leave | `FOR UPDATE` | membership rows |
-| create invitation | `FOR NO KEY UPDATE` | invitation rows |
-| accept invitation | `FOR SHARE` | invitation row, then the membership insert |
-| delete organization | the `DELETE` itself | cascade to memberships and invitations |
-| revoke invitation | none: one `UPDATE` of one invitation row, which holds nothing else while it waits | |
-| rename organization | the `UPDATE` itself, on the organization row; it touches no child row | |
+| Write | User rows | Organization lock | Then |
+| --- | --- | --- | --- |
+| change role, remove, leave | the actor and the target | `FOR UPDATE` | membership rows |
+| create invitation | the inviter | `FOR NO KEY UPDATE` | invitation rows |
+| accept invitation | the accepting user | `FOR SHARE` | invitation row, then the membership insert |
+| set an owner | the new owner | `FOR UPDATE` | membership row |
+| add a membership | the new member | the key share of the insert's foreign key | membership row |
+| create an organization | the owner | none: the row is new | membership row |
+| delete organization | none | the `DELETE` itself | cascade to memberships and invitations |
+| delete a user (database trigger) | the `DELETE` itself | `FOR UPDATE` on the organizations the user owns, ordered by id | the count of the other active owners |
+| revoke invitation | none | none: one `UPDATE` of one invitation row, which holds nothing else while it waits | |
+| rename organization | none | the `UPDATE` itself, on the organization row; it touches no child row | |
+
+One `DELETE` of several users locks them one after another, with the
+organizations of each in between, so no order in the store can fit it. A write
+that refers to one of the later users at that moment can end in a deadlock:
+PostgreSQL ends the write or the `DELETE` with `40P01`, and nothing of that side
+is done. Delete users one per transaction, or retry on `40P01`; a write that is
+run again answers `ErrNotFound` for a user who is gone.
+
+Deleting an organization and deleting a user at the same moment can also end in
+`40P01`, when an invitation of that organization names the user twice, as inviter
+and as the one who accepted: the delete of the user changes that invitation a
+second time and asks for the organization, which `DeleteOrganization` holds.
+PostgreSQL ends one of the two, and nothing is half done: retry it.
 
 An accept racing a delete therefore waits for it and finds the organization
 gone (404), or finishes first and the delete waits for it; a revoke, a member
@@ -480,11 +571,19 @@ bob := env.NewUser("bob")
 env.AddMember(acme, bob, orgs.RoleMember)
 
 page := env.LoginAs(bob).Get("/o/acme/invitations/")
-// page.Status == 403, page.ErrorCode() == "permission_denied"
+if page.Status != 403 {
+	t.Fatal(page.Status, page.ErrorCode()) // 403, "permission_denied"
+}
 ```
 
 Options: `Postgres`, `WithRoles`, `WithApps`, `WithHome`, `WithClock`,
-`WithInvitationError`. `Env` creates users without passwords, because password
+`WithInvitationError`. The migrations of the apps passed with `WithApps` are
+applied with those of `auth` and `orgs`. `Page.Forms` and `Client.Submit` send
+what a browser sends: the selected option of a select (else the first one that
+is not disabled, all selected ones with `multiple`), the text of a textarea, a
+checkbox or radio button only when it is checked (`on` when it has no value),
+the name and value of the first submit button, and no disabled control.
+`Form.Fields` lists the names of the visible inputs. `Env` creates users without passwords, because password
 hashing is deliberately slow, and logs in through a test-only route; use
 `NewUserWithPassword` and the real login form when a test is about login itself.
 `Client` sends GET and form POSTs with or without the CSRF token and as HTMX;

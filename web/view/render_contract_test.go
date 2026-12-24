@@ -53,9 +53,9 @@ func TestRenderNegotiatesFullPageAndHTMXFragmentFromSharedComponent(t *testing.T
 			if test.full {
 				for _, fragment := range []string{
 					`<meta name="csrf-token" content="masked-token">`,
-					`/static/godjango/htmx-2.0.9.min.js`,
-					`/static/godjango/alpine-3.15.12.min.js`,
-					`/static/godjango/godjango.js`,
+					AssetURL("htmx-2.0.9.min.js"),
+					AssetURL("alpine-3.15.12.min.js"),
+					AssetURL("godjango.js"),
 				} {
 					if !strings.Contains(body, fragment) {
 						t.Errorf("full body missing %q", fragment)
@@ -184,7 +184,7 @@ func TestRenderLinksApplicationStylesheetsIntoTheHead(t *testing.T) {
 	options := RenderOptions{
 		Title:       "Shelf",
 		Content:     content,
-		Stylesheets: []string{"/static/stillworks/app.css"},
+		Stylesheets: []string{"/static/example/app.css"},
 	}
 
 	full := httptest.NewRecorder()
@@ -192,10 +192,10 @@ func TestRenderLinksApplicationStylesheetsIntoTheHead(t *testing.T) {
 		t.Fatalf("render full page: %v", err)
 	}
 	body := full.Body.String()
-	if !strings.Contains(body, `<link rel="stylesheet" href="/static/stillworks/app.css">`) {
+	if !strings.Contains(body, `<link rel="stylesheet" href="/static/example/app.css">`) {
 		t.Fatalf("application stylesheet missing from head: %s", body)
 	}
-	if strings.Index(body, "/static/stillworks/app.css") > strings.Index(body, "<body") {
+	if strings.Index(body, "/static/example/app.css") > strings.Index(body, "<body") {
 		t.Fatal("application stylesheet must be linked in the head, not the body")
 	}
 
@@ -222,7 +222,7 @@ func TestRenderLoadsApplicationScriptsFromTheHead(t *testing.T) {
 	options := RenderOptions{
 		Title:   "Shelf",
 		Content: content,
-		Scripts: []string{"/static/stillworks/app.js"},
+		Scripts: []string{"/static/example/app.js"},
 	}
 
 	full := httptest.NewRecorder()
@@ -230,15 +230,15 @@ func TestRenderLoadsApplicationScriptsFromTheHead(t *testing.T) {
 		t.Fatalf("render full page: %v", err)
 	}
 	body := full.Body.String()
-	if !strings.Contains(body, `<script defer src="/static/stillworks/app.js"></script>`) {
+	if !strings.Contains(body, `<script defer src="/static/example/app.js"></script>`) {
 		t.Fatalf("application script missing from head: %s", body)
 	}
-	if strings.Index(body, "/static/stillworks/app.js") > strings.Index(body, "<body") {
+	if strings.Index(body, "/static/example/app.js") > strings.Index(body, "<body") {
 		t.Fatal("application script must be loaded from the head, not the body")
 	}
 	// After the framework's own scripts: an application script that assumed htmx
 	// was defined would otherwise break depending on load order.
-	if strings.Index(body, "/static/stillworks/app.js") < strings.Index(body, "godjango.js") {
+	if strings.Index(body, "/static/example/app.js") < strings.Index(body, "godjango.js") {
 		t.Fatal("application scripts must follow the framework's own")
 	}
 
@@ -264,7 +264,7 @@ func TestRenderWritesCompleteHeadMetadataFromDeclaredValues(t *testing.T) {
 		return err
 	})
 	request := httptest.NewRequest(http.MethodGet, "/llm/", nil)
-	request.Host = "stillworks.supercapybara.com"
+	request.Host = "example.com"
 	// What a TLS-terminating proxy leaves behind: a plaintext connection to this
 	// process and the client's real scheme carried in the request context.
 	request = request.WithContext(requestscheme.With(request.Context(), requestscheme.HTTPS))
@@ -277,14 +277,14 @@ func TestRenderWritesCompleteHeadMetadataFromDeclaredValues(t *testing.T) {
 			Description: "Every keyless LLM endpoint, probed hourly.",
 			Canonical:   "/llm/",
 			Icon: Icon{
-				Href:       "/static/stillworks/icon.a1b2c3.svg",
+				Href:       "/static/example/icon.a1b2c3.svg",
 				Type:       "image/svg+xml",
-				AppleTouch: "/static/stillworks/apple-touch-icon.a1b2c3.png",
+				AppleTouch: "/static/example/apple-touch-icon.a1b2c3.png",
 			},
 			Social: Social{
-				Image:    "/static/stillworks/card.a1b2c3.png",
-				ImageAlt: "The stillworks registry",
-				SiteName: "stillworks",
+				Image:    "/static/example/card.a1b2c3.png",
+				ImageAlt: "The example registry",
+				SiteName: "example",
 			},
 		},
 	})
@@ -297,21 +297,21 @@ func TestRenderWritesCompleteHeadMetadataFromDeclaredValues(t *testing.T) {
 		`<meta name="description" content="Every keyless LLM endpoint, probed hourly.">`,
 		`<meta property="og:title" content="Keyless LLM registry">`,
 		`<meta property="og:type" content="website">`,
-		`<meta property="og:url" content="https://stillworks.supercapybara.com/llm/">`,
+		`<meta property="og:url" content="https://example.com/llm/">`,
 		`<meta property="og:image" ` +
-			`content="https://stillworks.supercapybara.com/static/stillworks/card.a1b2c3.png">`,
-		`<meta property="og:image:alt" content="The stillworks registry">`,
+			`content="https://example.com/static/example/card.a1b2c3.png">`,
+		`<meta property="og:image:alt" content="The example registry">`,
 		`<meta property="og:description" content="Every keyless LLM endpoint, probed hourly.">`,
-		`<meta property="og:site_name" content="stillworks">`,
+		`<meta property="og:site_name" content="example">`,
 		`<meta name="twitter:card" content="summary_large_image">`,
 		`<meta name="twitter:title" content="Keyless LLM registry">`,
 		`<meta name="twitter:description" content="Every keyless LLM endpoint, probed hourly.">`,
 		`<meta name="twitter:image" ` +
-			`content="https://stillworks.supercapybara.com/static/stillworks/card.a1b2c3.png">`,
-		`<meta name="twitter:image:alt" content="The stillworks registry">`,
-		`<link rel="canonical" href="https://stillworks.supercapybara.com/llm/">`,
-		`<link rel="icon" type="image/svg+xml" href="/static/stillworks/icon.a1b2c3.svg">`,
-		`<link rel="apple-touch-icon" href="/static/stillworks/apple-touch-icon.a1b2c3.png">`,
+			`content="https://example.com/static/example/card.a1b2c3.png">`,
+		`<meta name="twitter:image:alt" content="The example registry">`,
+		`<link rel="canonical" href="https://example.com/llm/">`,
+		`<link rel="icon" type="image/svg+xml" href="/static/example/icon.a1b2c3.svg">`,
+		`<link rel="apple-touch-icon" href="/static/example/apple-touch-icon.a1b2c3.png">`,
 	}, "")
 	if !strings.Contains(body, head) {
 		t.Fatalf("head metadata missing or out of order.\nwant: %s\ngot: %s", head, body)
@@ -428,7 +428,7 @@ func TestRenderPrefersTheDeclaredOriginOverTheRequestHost(t *testing.T) {
 		Content: content,
 		Meta: Meta{
 			Canonical: "/llm/",
-			Origin:    "https://stillworks.supercapybara.com",
+			Origin:    "https://example.com",
 			Social: Social{
 				// Already absolute, and on another host: passed through, because
 				// a card served from a CDN is a legitimate thing to declare.
@@ -441,8 +441,8 @@ func TestRenderPrefersTheDeclaredOriginOverTheRequestHost(t *testing.T) {
 	}
 	body := response.Body.String()
 	for _, want := range []string{
-		`<link rel="canonical" href="https://stillworks.supercapybara.com/llm/">`,
-		`<meta property="og:url" content="https://stillworks.supercapybara.com/llm/">`,
+		`<link rel="canonical" href="https://example.com/llm/">`,
+		`<meta property="og:url" content="https://example.com/llm/">`,
 		`<meta property="og:image" content="https://cdn.example.com/card.png">`,
 	} {
 		if !strings.Contains(body, want) {
@@ -470,32 +470,32 @@ func TestRenderRefusesMetadataURLsItCannotMakeAbsolute(t *testing.T) {
 	}{
 		{
 			name: "protocol-relative image",
-			host: "stillworks.supercapybara.com",
+			host: "example.com",
 			meta: Meta{Social: Social{Image: "//cdn.example.com/card.png"}},
 		},
 		{
 			name: "document-relative image",
-			host: "stillworks.supercapybara.com",
+			host: "example.com",
 			meta: Meta{Social: Social{Image: "card.png"}},
 		},
 		{
 			name: "image on a scheme no scraper fetches",
-			host: "stillworks.supercapybara.com",
+			host: "example.com",
 			meta: Meta{Social: Social{Image: "data:image/png;base64,iVBORw0KGgo="}},
 		},
 		{
 			name: "origin carrying a path",
-			host: "stillworks.supercapybara.com",
+			host: "example.com",
 			meta: Meta{
-				Origin: "https://stillworks.supercapybara.com/",
+				Origin: "https://example.com/",
 				Social: Social{Image: "/static/card.png"},
 			},
 		},
 		{
 			name: "origin without a scheme",
-			host: "stillworks.supercapybara.com",
+			host: "example.com",
 			meta: Meta{
-				Origin: "stillworks.supercapybara.com",
+				Origin: "example.com",
 				Social: Social{Image: "/static/card.png"},
 			},
 		},
@@ -536,7 +536,7 @@ func TestRenderEscapesMetadataIntoAttributes(t *testing.T) {
 	})
 	hostile := `Quote " angle <script>alert('x')</script> & ampersand`
 	request := httptest.NewRequest(http.MethodGet, "/llm/", nil)
-	request.Host = "stillworks.supercapybara.com"
+	request.Host = "example.com"
 
 	response := httptest.NewRecorder()
 	err := Render(response, request, RenderOptions{
@@ -578,7 +578,7 @@ func TestRenderLeavesHeadMetadataOutOfAnHTMXFragment(t *testing.T) {
 		return err
 	})
 	request := httptest.NewRequest(http.MethodGet, "/llm/", nil)
-	request.Host = "stillworks.supercapybara.com"
+	request.Host = "example.com"
 	request.Header.Set("HX-Request", "true")
 
 	response := httptest.NewRecorder()
@@ -611,7 +611,7 @@ func TestRenderTreatsACanonicalURLAloneAsNoSocialCard(t *testing.T) {
 		return err
 	})
 	request := httptest.NewRequest(http.MethodGet, "/llm/?utm_source=nowhere", nil)
-	request.Host = "stillworks.supercapybara.com"
+	request.Host = "example.com"
 	request = request.WithContext(requestscheme.With(request.Context(), requestscheme.HTTPS))
 
 	response := httptest.NewRecorder()
@@ -626,7 +626,7 @@ func TestRenderTreatsACanonicalURLAloneAsNoSocialCard(t *testing.T) {
 	body := response.Body.String()
 	if !strings.Contains(
 		body,
-		`<link rel="canonical" href="https://stillworks.supercapybara.com/llm/">`,
+		`<link rel="canonical" href="https://example.com/llm/">`,
 	) {
 		t.Fatalf("canonical link missing: %s", body)
 	}

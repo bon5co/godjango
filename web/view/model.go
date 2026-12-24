@@ -64,7 +64,7 @@ type Meta struct {
 	Social Social
 
 	// Origin is the scheme and host that relative values in this struct are
-	// resolved against, for example "https://stillworks.supercapybara.com". It
+	// resolved against, for example "https://example.com". It
 	// must be exactly scheme://host[:port] -- a path, a query or a trailing
 	// slash is refused by Render rather than concatenated into a URL that does
 	// not resolve.

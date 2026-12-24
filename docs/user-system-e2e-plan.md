@@ -1,5 +1,3 @@
-# User-system E2E plan
-
 # Generated-project user-system E2E plan
 
 This suite is an explicit `e2e` build-tag target. It starts from
@@ -24,13 +22,14 @@ Flows:
 1. Sign up a user through `/accounts/signup/`; verify persisted normalized email and unusable staff flags.
 2. Log in with correct credentials; verify session rotation and authenticated UI.
 3. Reject wrong credentials without revealing whether the username exists.
-4. Log out; verify session data is flushed and protected routes redirect safely.
+4. Log out; verify session data is flushed and protected routes refuse the
+   visitor.
 5. Change password; verify the current session survives only through explicit
    session-hash refresh and every other session becomes invalid.
 6. Request password reset for existing and missing emails; responses must be
    indistinguishable.
-7. Use a reset token once; verify expiry, replay rejection, and old-password
-   rejection.
+7. Use a reset token once; verify replay rejection and old-password rejection.
+   Expiry is covered by the token contract tests.
 8. Assign a direct permission and a group permission; verify both grant access.
 9. Deactivate the user; verify authentication and permissions are denied.
 10. Create a superuser through the CLI and verify all registered permissions.

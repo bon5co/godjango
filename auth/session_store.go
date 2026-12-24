@@ -24,50 +24,102 @@ type sessionModel struct {
 	ExpiresAt     time.Time `bun:"expires_at,notnull"`
 }
 
-// writeSession runs one session write (save, delete, sweep). On PostgreSQL it
-// runs in a transaction opened READ COMMITTED whatever the database's
-// default_transaction_isolation is. Two requests of one session race on the
-// session row (two tabs, an htmx request the page fires), and a request that
-// finds an expired session deletes the row a sweep is deleting too: at READ
-// COMMITTED the later statement waits for the earlier one and applies, while at
-// REPEATABLE READ or SERIALIZABLE it fails with 40001 ("could not serialize
-// access due to concurrent delete"), and scs answers 500 for a request whose
-// page had rendered. A single statement cannot choose its isolation, so it gets
-// a transaction to do it in. The write lives here, in the store's own methods,
-// so every caller gets it, including a type that wraps *BunStore and overrides
-// or calls them. Inside a transaction already open (a store from RunInTx) the
-// write is a savepoint and takes that transaction's isolation. SQLite runs the
-// statement as it is: one statement is atomic there and takes no options.
+// sessionSweepLock is the first key of the PostgreSQL advisory lock that sweeps
+// of the session table take turns on; the second key is the table.
+const sessionSweepLock int32 = 0x67646a73
+
+// writeSession runs one session write (create, update, extend, delete, sweep).
+// On PostgreSQL it runs in a transaction opened READ COMMITTED whatever the
+// database's default_transaction_isolation is. Two requests of one session race
+// on the session row (two tabs, an htmx request the page fires), and a request
+// that finds an expired session deletes the row a sweep is deleting too: at
+// READ COMMITTED the later statement waits for the earlier one and applies,
+// while at REPEATABLE READ or SERIALIZABLE it fails with 40001 ("could not
+// serialize access due to concurrent delete"), and a request whose page had
+// rendered is answered with 500. A single statement cannot choose its
+// isolation, so it gets a transaction to do it in. The write lives here, in the
+// store's own methods, so every caller gets it, including a type that wraps
+// *BunStore and overrides or calls them. Inside a transaction already open (a
+// store from RunInTx) the write is a savepoint and takes that transaction's
+// isolation. SQLite runs the statement as it is: one statement is atomic there
+// and takes no options.
 func (store *BunStore) writeSession(ctx context.Context, write func(context.Context, bun.IDB) error) error {
 	if store.dialect == "sqlite" {
 		return write(ctx, store.idb)
 	}
 	options := &sql.TxOptions{Isolation: sql.LevelReadCommitted}
-	// The write runs under this call's context, not the one Bun passes: inside an
-	// open transaction that would be the outer transaction's.
-	return store.idb.RunInTx(ctx, options, func(_ context.Context, tx bun.Tx) error {
+	return store.runInTx(ctx, options, func(ctx context.Context, tx bun.Tx) error {
 		return write(ctx, tx)
 	})
 }
 
-func (store *BunStore) SaveSession(ctx context.Context, session StoredSession) error {
-	if session.Key == "" {
-		return errors.New("godjango auth: session key is required")
+// CreateSession stores a session that does not exist yet. It fails when the key
+// is taken.
+func (store *BunStore) CreateSession(ctx context.Context, session StoredSession) error {
+	model, err := newSessionModel(session)
+	if err != nil {
+		return err
 	}
-	model := &sessionModel{
+	return store.writeSession(ctx, func(ctx context.Context, idb bun.IDB) error {
+		_, err := idb.NewInsert().Model(model).Exec(ctx)
+		return err
+	})
+}
+
+// UpdateSession replaces the data and the expiry of a session that still
+// exists, and returns ErrSessionNotFound when it does not. It never brings a
+// deleted session back.
+func (store *BunStore) UpdateSession(ctx context.Context, session StoredSession) error {
+	model, err := newSessionModel(session)
+	if err != nil {
+		return err
+	}
+	return store.writeSession(ctx, func(ctx context.Context, idb bun.IDB) error {
+		return oneSession(idb.NewUpdate().
+			Model(model).
+			Column("data", "expires_at").
+			WherePK().
+			Exec(ctx))
+	})
+}
+
+// ExtendSession moves the expiry of a session that still exists and leaves its
+// data as it is. It returns ErrSessionNotFound when the session does not exist.
+func (store *BunStore) ExtendSession(ctx context.Context, key string, expiresAt time.Time) error {
+	return store.writeSession(ctx, func(ctx context.Context, idb bun.IDB) error {
+		return oneSession(idb.NewUpdate().
+			Model((*sessionModel)(nil)).
+			Set("expires_at = ?", expiresAt).
+			Where("session_key = ?", key).
+			Exec(ctx))
+	})
+}
+
+func newSessionModel(session StoredSession) (*sessionModel, error) {
+	if session.Key == "" {
+		return nil, errors.New("godjango auth: session key is required")
+	}
+	return &sessionModel{
 		SessionKey: session.Key,
 		Data:       append([]byte(nil), session.Data...),
 		ExpiresAt:  session.ExpiresAt,
-	}
-	return store.writeSession(ctx, func(ctx context.Context, idb bun.IDB) error {
-		_, err := idb.NewInsert().
-			Model(model).
-			On("CONFLICT (session_key) DO UPDATE").
-			Set("data = EXCLUDED.data").
-			Set("expires_at = EXCLUDED.expires_at").
-			Exec(ctx)
+	}, nil
+}
+
+// oneSession turns a statement that was about one session, and matched none,
+// into ErrSessionNotFound.
+func oneSession(result sql.Result, err error) error {
+	if err != nil {
 		return err
-	})
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrSessionNotFound
+	}
+	return nil
 }
 
 func (store *BunStore) StoredSession(ctx context.Context, key string) (StoredSession, error) {
@@ -89,19 +141,32 @@ func (store *BunStore) StoredSession(ctx context.Context, key string) (StoredSes
 	}, nil
 }
 
+// DeleteSession removes the session and returns ErrSessionNotFound when it does
+// not exist.
 func (store *BunStore) DeleteSession(ctx context.Context, key string) error {
 	return store.writeSession(ctx, func(ctx context.Context, idb bun.IDB) error {
-		_, err := idb.NewDelete().
+		return oneSession(idb.NewDelete().
 			Model((*sessionModel)(nil)).
 			Where("session_key = ?", key).
-			Exec(ctx)
-		return err
+			Exec(ctx))
 	})
 }
 
+// DeleteExpiredSessions removes every session that has expired at now and
+// returns how many it removed. On PostgreSQL concurrent sweeps take turns: two
+// that delete the same rows in different orders deadlock. The rows one sweep is
+// deleting are gone when the next one looks.
 func (store *BunStore) DeleteExpiredSessions(ctx context.Context, now time.Time) (int64, error) {
 	var deleted int64
 	err := store.writeSession(ctx, func(ctx context.Context, idb bun.IDB) error {
+		if store.dialect != "sqlite" {
+			if _, err := idb.NewRaw(
+				"SELECT pg_advisory_xact_lock(?, 'auth_sessions'::regclass::oid::integer)",
+				sessionSweepLock,
+			).Exec(ctx); err != nil {
+				return err
+			}
+		}
 		result, err := idb.NewDelete().
 			Model((*sessionModel)(nil)).
 			Where("expires_at <= ?", now).

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/bon5co/godjango/database"
+	"github.com/bon5co/godjango/internal/uuidspelling"
 	"github.com/google/uuid"
 	"github.com/uptrace/bun"
 )
@@ -87,11 +88,12 @@ func NewBunStore(db *database.DB, options ...StoreOption) *BunStore {
 }
 
 // InsertUser inserts the user and runs every user-created hook in one
-// transaction. Without hooks it is the single insert it always was. Inside a
-// transaction opened by RunInTx the work runs in a savepoint, so a failing
-// hook removes the user row without aborting the caller's transaction.
+// transaction. Without hooks, on a store that is not in a transaction, it is a
+// single insert. Inside a transaction opened by RunInTx the work runs in a
+// savepoint, so a creation that fails removes the user row without aborting the
+// caller's transaction, also when it failed because ctx ended.
 func (store *BunStore) InsertUser(ctx context.Context, user *User) error {
-	if len(store.hooks) == 0 {
+	if len(store.hooks) == 0 && !store.inTx() {
 		return store.insertUser(ctx, store.idb, user)
 	}
 	run := func(ctx context.Context, tx bun.IDB) error {
@@ -116,9 +118,7 @@ func (store *BunStore) InsertUser(ctx context.Context, user *User) error {
 	if store.dialect != "sqlite" {
 		options = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 	}
-	// Bun hands a savepoint the context of the transaction around it; the hooks
-	// belong to this call, so they get the context of this call.
-	err := store.idb.RunInTx(ctx, options, func(_ context.Context, tx bun.Tx) error {
+	err := store.runInTx(ctx, options, func(ctx context.Context, tx bun.Tx) error {
 		return run(ctx, tx)
 	})
 	if err != nil && store.dialect != "sqlite" {
@@ -159,26 +159,43 @@ func (store *BunStore) UserByUsername(ctx context.Context, username string) (*Us
 	return store.finishUserLookup(ctx, user, err)
 }
 
+// UserByID finds the user whose id is the UUID that id spells: as 8-4-4-4-12,
+// that in "{}" or behind "urn:uuid:", or as 32 hex digits, in either case. Text
+// that is not a UUID is the id of nobody.
 func (store *BunStore) UserByID(ctx context.Context, id string) (*User, error) {
-	if holdsNUL(id) {
+	canonical, ok := uuidspelling.Canonical(id)
+	if !ok {
 		return nil, ErrUserNotFound
 	}
 	user := new(User)
-	err := store.idb.NewSelect().
-		Model(user).
-		Where("id = ?", id).
-		Scan(ctx)
-	return store.finishUserLookup(ctx, user, err)
+	query := store.idb.NewSelect().Model(user)
+	if store.dialect == "sqlite" {
+		// An id is text there, so a row holds the spelling it was inserted with.
+		query = query.Where("id IN (?, ?)", canonical, id)
+	} else {
+		query = query.Where("id = ?", canonical)
+	}
+	return store.finishUserLookup(ctx, user, query.Scan(ctx))
 }
 
+// UsersByEmail finds the users whose address differs from email only in the
+// case of ASCII letters. Both sides are folded by the database, so an address
+// given as it is stored always matches. A returned user holds the address as it
+// is stored.
 func (store *BunStore) UsersByEmail(ctx context.Context, email string) ([]*User, error) {
 	if holdsNUL(email) {
 		return nil, nil
 	}
+	// lower() of SQLite folds ASCII only; the C collation makes PostgreSQL do
+	// the same.
+	sameAddress := `lower(email) = lower(?)`
+	if store.dialect != "sqlite" {
+		sameAddress = `lower(email COLLATE "C") = lower(? COLLATE "C")`
+	}
 	var users []*User
 	if err := store.idb.NewSelect().
 		Model(&users).
-		Where("email = ?", email).
+		Where(sameAddress, email).
 		OrderExpr("id").
 		Scan(ctx); err != nil {
 		return nil, err
@@ -395,6 +412,10 @@ func (store *BunStore) GrantGroupPermission(
 // is committed (the personal-organization hook reads the taken slugs) would
 // otherwise fail with 40001 under a SERIALIZABLE default, which nothing inside
 // the transaction can retry. SQLite takes no options.
+//
+// Called on a store that RunInTx handed out, it joins that transaction as a
+// savepoint: a rollback of the outer transaction undoes the work of fn, and an
+// error from fn undoes that work alone.
 func (store *BunStore) RunInTx(
 	ctx context.Context,
 	fn func(context.Context, *BunStore) error,
@@ -403,8 +424,34 @@ func (store *BunStore) RunInTx(
 	if store.dialect != "sqlite" && len(store.hooks) > 0 {
 		options = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 	}
-	return store.db.RunInTx(ctx, options, func(ctx context.Context, tx bun.Tx) error {
+	return store.runInTx(ctx, options, func(ctx context.Context, tx bun.Tx) error {
 		return fn(ctx, &BunStore{db: store.db, idb: tx, dialect: store.dialect, hooks: store.hooks})
+	})
+}
+
+func (store *BunStore) inTx() bool {
+	_, ok := store.idb.(bun.Tx)
+	return ok
+}
+
+// runInTx runs fn in a transaction, or in a savepoint when the store is in one
+// already, under ctx. options apply to a transaction; a savepoint has none.
+func (store *BunStore) runInTx(
+	ctx context.Context,
+	options *sql.TxOptions,
+	fn func(context.Context, bun.Tx) error,
+) error {
+	begin := ctx
+	if store.inTx() {
+		// Bun rolls a savepoint back under the context that opened it. Under a
+		// context that has ended nothing is rolled back, and the outer
+		// transaction keeps the work.
+		begin = context.WithoutCancel(ctx)
+	}
+	// Bun hands fn the context of the transaction around a savepoint; the work
+	// belongs to this call.
+	return store.idb.RunInTx(begin, options, func(_ context.Context, tx bun.Tx) error {
+		return fn(ctx, tx)
 	})
 }
 

@@ -72,7 +72,7 @@ func TestSQLiteAuthAndSessionsPersistAcrossReopen(t *testing.T) {
 	if err := store.AddUserToGroup(ctx, user.ID, "admins"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SaveSession(ctx, auth.StoredSession{Key: "token", Data: []byte("payload"), ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+	if err := store.CreateSession(ctx, auth.StoredSession{Key: "token", Data: []byte("payload"), ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {

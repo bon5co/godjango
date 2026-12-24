@@ -6,8 +6,8 @@ ordered list of applications:
 ```go
 configured, err := project.New(
 	settings,
-	books.App,
-	accounts.App,
+	books.App{},
+	accounts.App{},
 )
 if err != nil {
 	return err
@@ -54,10 +54,10 @@ Optional capabilities use narrow interfaces owned by their subsystem.
 project's settings implements `project.SettingsCheckProvider`
 (`SettingsChecks(Settings) []Check`) instead of or as well as `Checks()`;
 `Project.Check` passes it the settings the project was built with. The
-organizations app uses it to validate the roles a project declares. The migration, HTTP, template,
-permission, and management-command packages will define their own provider
-interfaces when those packages land; the core registry does not predeclare
-generic placeholders for them.
+organizations app uses it to validate the roles a project declares. Other
+packages have their own interfaces for apps, such as `migrations.Provider`,
+`web.RouteProvider`, `web.RuntimeRouteProvider` and `orgs.RouteProvider`; the
+core registry does not predeclare generic placeholders for them.
 
 
 ## The settings file
@@ -68,6 +68,16 @@ an application is put together. It holds the middleware chain and its order,
 the stateless path prefixes, the session and CSRF cookie configuration, and
 the maximum request body.
 
+`internal/project/site.go` beside it describes the server to the framework as a
+`web.Site`: these settings, the password reset sender, the project's own routes
+and whether sign-up is offered. See
+[starting the server](http-runtime.md#starting-the-server).
+
+A project without organizations also has `internal/project/home.go`: `GET /`
+shows the project's name, says whether somebody is signed in, and offers a link
+to the login page or a sign-out form. It is not registered when an app answers
+`GET /` itself.
+
 All of it is source rather than environment, because none of it varies between
 one deployment and the next. A session lifetime is the same in development and
 in production; so is the middleware order; so is the set of routes served
@@ -76,6 +86,9 @@ costs the review, the diff and the test that a committed line gets for free.
 
 `RuntimeSettings`, at the bottom of the same file, is the complete list of what
 genuinely does differ per deployment: `DATABASE_URL`, `SESSION_SECRET`,
-`DEBUG`, `PORT` and `TRUST_PROXY_HEADERS`. A new setting that does not change
+`DEBUG`, `PORT` and `TRUST_PROXY_HEADERS`. They are read from the environment
+and from a `.env` file in the directory of the project's `.godjango` file at or
+above the working directory, else in the working directory, so a compiled
+server starts without the source tree. A new setting that does not change
 between deployments belongs above that struct as a literal, not beside it as
 another variable.

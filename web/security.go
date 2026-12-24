@@ -6,8 +6,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -28,20 +28,25 @@ func Chain(handler http.Handler, middleware ...Middleware) http.Handler {
 	return handler
 }
 
+// IsSafeRedirect reports whether target is an address a visitor may be sent to:
+// a path of this site, or an address on the request's host or one of
+// allowedHosts. White space at either end is refused because HTTP drops it from
+// a header, so a browser would follow another address than the one checked.
+//
+// Of a host only the case of ASCII letters is ignored, and a target whose host
+// holds anything outside ASCII, raw or percent-encoded, is refused: a browser
+// rewrites such a host before it uses it, so it does not go to the text that was
+// checked. Write an internationalised host, in allowedHosts or as the request has
+// it, in its "xn--" form; a target in that form matches it.
 func IsSafeRedirect(
 	request *http.Request,
 	target string,
 	allowedHosts []string,
 	requireHTTPS bool,
 ) bool {
-	if request == nil || target == "" || strings.Contains(target, `\`) {
+	if request == nil || target == "" || strings.TrimSpace(target) != target ||
+		strings.Contains(target, `\`) || strings.ContainsFunc(target, unicode.IsControl) {
 		return false
-	}
-	for _, character := range target {
-		if unicode.IsControl(character) {
-			return false
-		}
-		break
 	}
 	parsed, err := url.Parse(target)
 	if err != nil || parsed.User != nil {
@@ -56,13 +61,30 @@ func IsSafeRedirect(
 	if parsed.Host == "" {
 		return parsed.Scheme == "" && !strings.HasPrefix(parsed.Path, "//")
 	}
-	allowed := make(map[string]struct{}, len(allowedHosts)+1)
-	allowed[strings.ToLower(request.Host)] = struct{}{}
-	for _, host := range allowedHosts {
-		allowed[strings.ToLower(host)] = struct{}{}
+	if strings.ContainsFunc(parsed.Host, func(character rune) bool { return character > unicode.MaxASCII }) {
+		return false
 	}
-	_, ok := allowed[strings.ToLower(parsed.Host)]
+	allowed := make(map[string]struct{}, len(allowedHosts)+1)
+	allowed[lowerASCII(request.Host)] = struct{}{}
+	for _, host := range allowedHosts {
+		allowed[lowerASCII(host)] = struct{}{}
+	}
+	_, ok := allowed[lowerASCII(parsed.Host)]
 	return ok
+}
+
+// lowerASCII is text with its ASCII capitals in lower case and every other byte
+// as it is. Hosts are compared this way: Unicode lower case reads U+0130 as "i",
+// and Unicode case folding reads U+212A as "k" and U+017F as "s", which makes
+// one host of two.
+func lowerASCII(text string) string {
+	lowered := []byte(text)
+	for index, character := range lowered {
+		if 'A' <= character && character <= 'Z' {
+			lowered[index] = character + 'a' - 'A'
+		}
+	}
+	return string(lowered)
 }
 
 type requestIDContextKey struct{}
@@ -90,32 +112,6 @@ func RequestID() Middleware {
 func RequestIDFromContext(ctx context.Context) string {
 	requestID, _ := ctx.Value(requestIDContextKey{}).(string)
 	return requestID
-}
-
-func Recover() Middleware {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-			defer func() {
-				if recovered := recover(); recovered != nil {
-					slog.ErrorContext(
-						request.Context(),
-						"recovered HTTP panic",
-						"request_id",
-						RequestIDFromContext(request.Context()),
-						"panic_type",
-						fmt.Sprintf("%T", recovered),
-					)
-					WriteError(
-						response,
-						request,
-						http.StatusInternalServerError,
-						"internal_error",
-					)
-				}
-			}()
-			next.ServeHTTP(response, request)
-		})
-	}
 }
 
 func WriteError(response http.ResponseWriter, request *http.Request, status int, code string) {
@@ -217,14 +213,15 @@ func BodyLimit(bytes int64) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 			if bytes <= 0 {
-				WriteError(response, request, http.StatusInternalServerError, "invalid_body_limit")
+				serverError(response, request, "invalid_body_limit",
+					errors.New("godjango web: body limit must be greater than zero"))
 				return
 			}
 			if request.ContentLength > bytes {
 				WriteError(response, request, http.StatusRequestEntityTooLarge, "body_too_large")
 				return
 			}
-			request.Body = http.MaxBytesReader(response, request.Body, bytes)
+			request.Body = http.MaxBytesReader(serverWriter(response), request.Body, bytes)
 			next.ServeHTTP(response, request)
 		})
 	}
@@ -293,16 +290,11 @@ func TrustedProxy(config TrustedProxyConfig) Middleware {
 			client := remote
 			scheme := observedScheme(request)
 			if trustAnyPeer || prefixContains(prefixes, remote) {
-				forwarded, valid := forwardedAddresses(
+				if forwarded, ok := forwardedClient(
 					forwardedHeader(request.Header, "X-Forwarded-For"),
-				)
-				if valid {
-					for index := len(forwarded) - 1; index >= 0; index-- {
-						if !prefixContains(prefixes, forwarded[index]) {
-							client = forwarded[index]
-							break
-						}
-					}
+					prefixes,
+				); ok {
+					client = forwarded
 				}
 				if forwarded, ok := forwardedScheme(
 					forwardedHeader(request.Header, "X-Forwarded-Proto"),
@@ -378,22 +370,6 @@ func RequestScheme(request *http.Request) string {
 // including the case where a trusted proxy terminated that encryption.
 func RequestIsHTTPS(request *http.Request) bool {
 	return RequestScheme(request) == schemeHTTPS
-}
-
-func forwardedAddresses(header string) ([]netip.Addr, bool) {
-	if strings.TrimSpace(header) == "" {
-		return nil, false
-	}
-	parts := strings.Split(header, ",")
-	addresses := make([]netip.Addr, 0, len(parts))
-	for _, part := range parts {
-		address, err := netip.ParseAddr(strings.TrimSpace(part))
-		if err != nil {
-			return nil, false
-		}
-		addresses = append(addresses, address.Unmap())
-	}
-	return addresses, true
 }
 
 func RemoteIP(request *http.Request) netip.Addr {

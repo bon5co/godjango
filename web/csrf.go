@@ -6,17 +6,20 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
-
-	"github.com/alexedwards/scs/v2"
 )
 
 const (
 	csrfSessionKey = "_godjango_csrf_secret"
 	csrfBytes      = 32
+	// csrfFormMemory is how much of the files of a multipart form is held in
+	// memory; the rest goes to temporary files.
+	csrfFormMemory = 1 << 20
 )
 
 type CSRFConfig struct {
@@ -68,6 +71,7 @@ func NewCSRF(config CSRFConfig) (*CSRF, error) {
 type csrfContextKey struct{}
 
 type csrfState struct {
+	// secret is nil after it was given up, until a token is asked for.
 	secret []byte
 	store  csrfSecretStore
 }
@@ -92,17 +96,17 @@ type csrfSecretStore interface {
 }
 
 // sessionCSRFStore keeps the secret in server-side session storage, so saving
-// it marks the session modified and writes a row.
+// a new one changes the session and writes a row.
 type sessionCSRFStore struct {
-	manager *scs.SessionManager
-	ctx     context.Context
+	session *requestSession
 }
 
 func (store sessionCSRFStore) load() ([]byte, bool) {
-	if !store.manager.Exists(store.ctx, csrfSessionKey) {
+	value, ok := store.session.Get(csrfSessionKey)
+	if !ok {
 		return nil, false
 	}
-	secret, err := base64.RawURLEncoding.DecodeString(store.manager.GetString(store.ctx, csrfSessionKey))
+	secret, err := base64.RawURLEncoding.DecodeString(value)
 	if err != nil || len(secret) != csrfBytes {
 		return nil, false
 	}
@@ -110,7 +114,7 @@ func (store sessionCSRFStore) load() ([]byte, bool) {
 }
 
 func (store sessionCSRFStore) save(secret []byte) error {
-	store.manager.Put(store.ctx, csrfSessionKey, base64.RawURLEncoding.EncodeToString(secret))
+	store.session.Put(csrfSessionKey, base64.RawURLEncoding.EncodeToString(secret))
 	return nil
 }
 
@@ -152,13 +156,14 @@ func (csrf *CSRF) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		current, _ := SessionFromRequest(request).(*requestSession)
 		if csrf.config.UseSessions && current == nil {
-			WriteError(response, request, http.StatusInternalServerError, "session_unavailable")
+			serverError(response, request, "session_unavailable",
+				errors.New("CSRFConfig.UseSessions needs the session middleware in front of the CSRF middleware"))
 			return
 		}
 
 		var store csrfSecretStore
 		if csrf.config.UseSessions {
-			store = sessionCSRFStore{manager: current.manager, ctx: current.ctx}
+			store = sessionCSRFStore{session: current}
 		} else {
 			store = cookieCSRFStore{request: request, response: response, config: csrf.config}
 		}
@@ -167,14 +172,14 @@ func (csrf *CSRF) Middleware(next http.Handler) http.Handler {
 		state := &csrfState{secret: secret, store: store}
 		if !found {
 			if err := state.rotate(); err != nil {
-				WriteError(response, request, http.StatusInternalServerError, "csrf_unavailable")
+				serverError(response, request, "csrf_unavailable", err)
 				return
 			}
 		} else if err := store.save(state.secret); err != nil {
 			// Re-issuing the secret refreshes the cookie's mask and its
-			// expiry. In session mode it is the value already stored, so no
-			// row is written.
-			WriteError(response, request, http.StatusInternalServerError, "csrf_unavailable")
+			// expiry. In session mode it is the value already stored, so the
+			// session does not change.
+			serverError(response, request, "csrf_unavailable", err)
 			return
 		}
 
@@ -191,9 +196,24 @@ func (csrf *CSRF) Middleware(next http.Handler) http.Handler {
 			}
 			presented := request.Header.Get("X-CSRF-Token")
 			if presented == "" {
-				if err := request.ParseForm(); err != nil {
+				// A request with the header is left unread, so its handler can
+				// stream the parts itself.
+				var err error
+				mediaType, _, _ := mime.ParseMediaType(request.Header.Get("Content-Type"))
+				if mediaType == "multipart/form-data" {
+					unparsed := request.MultipartForm == nil
+					err = request.ParseMultipartForm(csrfFormMemory)
+					if form := request.MultipartForm; unparsed && form != nil {
+						// net/http removes the temporary files of its own
+						// request object only, and this one is a copy.
+						defer func() { _ = form.RemoveAll() }()
+					}
+				} else {
+					err = request.ParseForm()
+				}
+				if err != nil {
 					var limitErr *http.MaxBytesError
-					if errors.As(err, &limitErr) {
+					if errors.As(err, &limitErr) || errors.Is(err, multipart.ErrMessageTooLarge) {
 						WriteError(
 							response,
 							request,
@@ -234,7 +254,7 @@ func validRequestOrigin(request *http.Request) bool {
 	// it is still only read from a peer the application declared trusted. See
 	// TrustedProxyConfig.
 	return parsed.Scheme == RequestScheme(request) &&
-		strings.EqualFold(parsed.Host, request.Host)
+		lowerASCII(parsed.Host) == lowerASCII(request.Host)
 }
 
 func CSRFToken(request *http.Request) string {
@@ -245,6 +265,11 @@ func CSRFToken(request *http.Request) string {
 	if state == nil {
 		return ""
 	}
+	if state.secret == nil {
+		if err := state.rotate(); err != nil {
+			return ""
+		}
+	}
 	token, err := maskCSRF(state.secret)
 	if err != nil {
 		return ""
@@ -254,7 +279,8 @@ func CSRFToken(request *http.Request) string {
 
 // rotateCSRFState issues a new secret for the request in flight. Login,
 // logout and password change call it through Session.Cycle so a secret
-// observed before a privilege change cannot be replayed after one.
+// observed before a privilege change cannot be replayed after one. Session.Flush
+// gives the secret up through discardCSRFState.
 //
 // A request that never reached the CSRF middleware has no state to rotate.
 // That is the case for a stateless path, where there is no CSRF secret to
@@ -262,6 +288,21 @@ func CSRFToken(request *http.Request) string {
 func rotateCSRFState(ctx context.Context) error {
 	state, ok := ctx.Value(csrfContextKey{}).(*csrfState)
 	if !ok {
+		return nil
+	}
+	return state.rotate()
+}
+
+// discardCSRFState gives up the secret of the request in flight, when its
+// session ends. The cookie gets a new one at once. In session mode a new one
+// would be a new session, so it is made only when a token is asked for.
+func discardCSRFState(ctx context.Context) error {
+	state, ok := ctx.Value(csrfContextKey{}).(*csrfState)
+	if !ok {
+		return nil
+	}
+	if _, inSession := state.store.(sessionCSRFStore); inSession {
+		state.secret = nil
 		return nil
 	}
 	return state.rotate()
