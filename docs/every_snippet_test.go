@@ -172,6 +172,10 @@ var docSnippets = []docSnippet{
 	{"environment.md", "env.New(", docStatements("", "", "return nil", "net/url", docEnv)},
 	{"environment.md", "env.WithoutDotEnv()", docStatements("", "schema *env.Schema", "return err", docEnv)},
 
+	{"README.md", "package books", func(_, block string) map[string]string {
+		return map[string]string{"app.go": "package books\n\ntype App struct{}\n", "routes.go": block}
+	}},
+
 	{"http-runtime.md", "func StatelessPaths()", docDeclarations("", docWeb)},
 	{"http-runtime.md", "type PersistentSessionStore interface", docDeclarations(
 		// The listing is the interface of the package, both ways round.
