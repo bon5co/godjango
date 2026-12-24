@@ -32,15 +32,28 @@ Permission identities retain Django's stable `app.codename` form:
 
 ```go
 err := store.CreatePermission(ctx, "books.change_book")
+if err != nil {
+	return err
+}
 err = store.CreateGroup(ctx, "editors")
+if err != nil {
+	return err
+}
 err = store.AddUserToGroup(ctx, user.ID, "editors")
+if err != nil {
+	return err
+}
 err = store.GrantGroupPermission(ctx, "editors", "books.change_book")
+if err != nil {
+	return err
+}
 ```
 
 Creation and grants are idempotent. Concurrent identical grants produce one
 database row. Bundle related changes under the store-owned transaction boundary:
 
 ```go
+const permission auth.Permission = "books.publish_book"
 err := store.RunInTx(ctx, func(ctx context.Context, tx *auth.BunStore) error {
 	if err := tx.CreatePermission(ctx, permission); err != nil {
 		return err
@@ -51,16 +64,41 @@ err := store.RunInTx(ctx, func(ctx context.Context, tx *auth.BunStore) error {
 
 `UserByUsername` loads direct permissions, groups, and group permissions back
 into the domain `User`. Permission evaluation stays in `ModelBackend`.
+`UserByID` takes a UUID written as 8-4-4-4-12, that in `{}` or behind
+`urn:uuid:`, or as 32 hex digits, and returns `auth.ErrUserNotFound` for any
+other text. `UsersByEmail` finds accounts whose address differs only in the case
+of ASCII letters, and the returned user holds the address as it is stored.
+`Manager.UsersByEmail` asks the store for the address as it is given, without the
+spaces around it, and also with its domain in lower case, which is how accounts
+are created.
 
-Future `createsuperuser` and `changepassword` commands must call `Manager` and
-this store. They must not issue bespoke SQL.
+`RunInTx` of the store that `RunInTx` hands out joins the outer transaction as
+a savepoint: an outer rollback undoes it, and an error of the inner function
+undoes only the inner part. A `CreateUser` that fails inside `RunInTx` leaves no
+user behind; when it interrupted a statement on PostgreSQL, the connection is
+lost and nothing of the outer transaction is committed.
+
+The `createsuperuser` and `changepassword` commands call `Manager` and this
+store. They issue no SQL of their own.
+
+## Signing in
+
+`Manager.Authenticate` returns the user, or no user and no error for an unknown
+name, a wrong password, an inactive user, a user without a usable password and a
+stored hash that cannot be read, which is logged as a warning. Every refusal
+costs one password hash at the current strength. `Manager.RecordLogin` stores
+`last_login`; a password reset token is signed over it.
 
 ## Sessions
 
-`SaveSession` performs an upsert. Session data is copied at the API boundary so
-callers cannot mutate stored or returned byte slices accidentally.
+`CreateSession` stores a new session. `UpdateSession` replaces the data and
+expiry of one that exists, `ExtendSession` moves its expiry and `DeleteSession`
+removes it; all three return `auth.ErrSessionNotFound` when there is none, so a
+deleted session does not come back. Session data is copied at the API boundary
+so callers cannot mutate stored or returned byte slices accidentally.
 
-`DeleteExpiredSessions` supports scheduled cleanup. SQLite stores UTC timestamps
+`DeleteExpiredSessions` supports scheduled cleanup, and concurrent calls on
+PostgreSQL take turns. SQLite stores UTC timestamps
 as text; PostgreSQL uses `timestamptz`. The HTTP/session adapter rejects expired sessions
 at request time; cleanup is storage maintenance, not the security boundary.
 

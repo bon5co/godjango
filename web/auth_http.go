@@ -36,6 +36,9 @@ type AuthHandlerConfig struct {
 	ResetTokens   auth.ResetTokenGenerator
 	SendReset     func(context.Context, ResetMessage) error
 	AllowedHosts  []string
+	// DisableSignup removes /accounts/signup/ and the link to it. Without it
+	// anybody can create an account.
+	DisableSignup bool
 }
 
 type AuthHandlers struct {
@@ -61,8 +64,17 @@ func (handlers *AuthHandlers) Routes(router chi.Router) {
 	router.Get("/accounts/login/", handlers.loginForm)
 	router.Post("/accounts/login/", handlers.login)
 	router.Post("/accounts/logout/", handlers.logout)
-	router.Get("/accounts/signup/", handlers.signupForm)
-	router.Post("/accounts/signup/", handlers.signup)
+	withoutSlash := []string{"/accounts/login", "/accounts/password-change", "/accounts/password-reset"}
+	if !handlers.config.DisableSignup {
+		router.Get("/accounts/signup/", handlers.signupForm)
+		router.Post("/accounts/signup/", handlers.signup)
+		withoutSlash = append(withoutSlash, "/accounts/signup")
+	}
+	for _, path := range withoutSlash {
+		redirection := redirectToSlash(path + "/")
+		router.Get(path, redirection)
+		router.Head(path, redirection)
+	}
 	router.With(RequireAuthentication()).Get(
 		"/accounts/password-change/",
 		handlers.passwordChangeForm,
@@ -86,18 +98,33 @@ func (handlers *AuthHandlers) Routes(router chi.Router) {
 	router.Get("/accounts/password-reset/complete/", handlers.passwordResetComplete)
 }
 
+// redirectToSlash sends an account address typed without its final slash to the
+// page, with the query it came with. The page is named here rather than taken
+// from the request, whose path a middleware may route differently than it reads.
+func redirectToSlash(page string) http.HandlerFunc {
+	return func(response http.ResponseWriter, request *http.Request) {
+		target := page
+		if request.URL.RawQuery != "" {
+			target += "?" + request.URL.RawQuery
+		}
+		http.Redirect(response, request, target, http.StatusMovedPermanently)
+	}
+}
+
 type currentUserContextKey struct{}
 
 func Authentication(backend AuthBackend, sessionSecret []byte) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 			if backend == nil || len(sessionSecret) == 0 {
-				WriteError(response, request, http.StatusInternalServerError, "auth_unavailable")
+				serverError(response, request, "auth_unavailable",
+					errors.New("godjango web: authentication needs a backend and a session secret"))
 				return
 			}
 			session := SessionFromRequest(request)
 			if session == nil {
-				WriteError(response, request, http.StatusInternalServerError, "session_unavailable")
+				serverError(response, request, "session_unavailable",
+					errors.New("godjango web: authentication needs the session middleware before it"))
 				return
 			}
 			userID, authenticated := session.Get(auth.SessionUserIDKey)
@@ -112,7 +139,7 @@ func Authentication(backend AuthBackend, sessionSecret []byte) func(http.Handler
 				next.ServeHTTP(response, request)
 				return
 			case err != nil:
-				WriteError(response, request, http.StatusInternalServerError, "auth_unavailable")
+				serverError(response, request, "auth_unavailable", err)
 				return
 			}
 			if !user.IsActive {
@@ -168,16 +195,18 @@ func (handlers *AuthHandlers) login(response http.ResponseWriter, request *http.
 	}
 	form := NewForm(request.PostForm)
 	form.Required("username", "password")
+	// As on the sign-up page. The password is taken as typed.
+	username := strings.TrimSpace(form.Value("username"))
 	var user *auth.User
 	if form.Valid() {
 		var err error
 		user, err = handlers.config.Backend.Authenticate(
 			request.Context(),
-			form.Value("username"),
+			username,
 			form.Value("password"),
 		)
 		if err != nil {
-			WriteError(response, request, http.StatusInternalServerError, "auth_unavailable")
+			serverError(response, request, "auth_unavailable", err)
 			return
 		}
 	}
@@ -187,17 +216,12 @@ func (handlers *AuthHandlers) login(response http.ResponseWriter, request *http.
 			response,
 			request,
 			form.Value("next"),
-			form.Value("username"),
+			username,
 			form.Errors(),
 		)
 		return
 	}
-	if err := auth.Login(
-		SessionFromRequest(request),
-		user,
-		handlers.config.SessionSecret,
-	); err != nil {
-		WriteError(response, request, http.StatusInternalServerError, "session_unavailable")
+	if !handlers.signIn(response, request, user) {
 		return
 	}
 	target := form.Value("next")
@@ -216,9 +240,45 @@ func (handlers *AuthHandlers) login(response http.ResponseWriter, request *http.
 	redirect(response, request, target)
 }
 
+// loginRecorder is what an AuthBackend can have besides: it stores the moment a
+// user signs in, which ends the reset links sent before. *auth.Manager has it.
+type loginRecorder interface {
+	RecordLogin(context.Context, *auth.User) error
+}
+
+// errNoSession is what signing in fails with where the session middleware does
+// not run.
+var errNoSession = errors.New("godjango web: signing in needs the session middleware")
+
+// signIn records the login and puts user into the session. When either fails, or
+// the request has no session, it answers with the 500 itself, nobody is signed
+// in, and it reports false. Without a session no login is recorded.
+func (handlers *AuthHandlers) signIn(
+	response http.ResponseWriter,
+	request *http.Request,
+	user *auth.User,
+) bool {
+	session := SessionFromRequest(request)
+	if session == nil {
+		serverError(response, request, "session_unavailable", errNoSession)
+		return false
+	}
+	if recorder, ok := handlers.config.Backend.(loginRecorder); ok {
+		if err := recorder.RecordLogin(request.Context(), user); err != nil {
+			serverError(response, request, "auth_unavailable", err)
+			return false
+		}
+	}
+	if err := auth.Login(session, user, handlers.config.SessionSecret); err != nil {
+		serverError(response, request, "session_unavailable", err)
+		return false
+	}
+	return true
+}
+
 func (handlers *AuthHandlers) logout(response http.ResponseWriter, request *http.Request) {
 	if err := auth.Logout(SessionFromRequest(request)); err != nil {
-		WriteError(response, request, http.StatusInternalServerError, "session_unavailable")
+		serverError(response, request, "session_unavailable", err)
 		return
 	}
 	redirect(response, request, "/")
@@ -254,7 +314,7 @@ func (handlers *AuthHandlers) passwordChange(response http.ResponseWriter, reque
 			form.Value("old_password"),
 		)
 		if err != nil {
-			WriteError(response, request, http.StatusInternalServerError, "auth_unavailable")
+			serverError(response, request, "auth_unavailable", err)
 			return
 		}
 		if matched == nil {
@@ -270,16 +330,16 @@ func (handlers *AuthHandlers) passwordChange(response http.ResponseWriter, reque
 		user,
 		form.Value("new_password1"),
 	); err != nil {
-		WriteError(response, request, http.StatusInternalServerError, "auth_unavailable")
+		serverError(response, request, "auth_unavailable", err)
 		return
 	}
 	session := SessionFromRequest(request)
 	if err := session.Cycle(); err != nil {
-		WriteError(response, request, http.StatusInternalServerError, "session_unavailable")
+		serverError(response, request, "session_unavailable", err)
 		return
 	}
 	if err := auth.Login(session, user, handlers.config.SessionSecret); err != nil {
-		WriteError(response, request, http.StatusInternalServerError, "session_unavailable")
+		serverError(response, request, "session_unavailable", err)
 		return
 	}
 	redirect(response, request, "/accounts/password-change/done/")
@@ -304,10 +364,11 @@ func (handlers *AuthHandlers) passwordReset(response http.ResponseWriter, reques
 		handlers.renderPasswordReset(response, request, form.Value("email"), form.Errors())
 		return
 	}
-	email := auth.NormalizeEmail(strings.TrimSpace(form.Value("email")))
+	// As it was typed: the backend and its store fold the case.
+	email := strings.TrimSpace(form.Value("email"))
 	users, err := handlers.config.Backend.UsersByEmail(request.Context(), email)
 	if err != nil {
-		WriteError(response, request, http.StatusInternalServerError, "auth_unavailable")
+		serverError(response, request, "auth_unavailable", err)
 		return
 	}
 	for _, user := range users {
@@ -389,7 +450,7 @@ func (handlers *AuthHandlers) passwordResetConfirm(
 		user,
 		form.Value("new_password1"),
 	); err != nil {
-		WriteError(response, request, http.StatusInternalServerError, "auth_unavailable")
+		serverError(response, request, "auth_unavailable", err)
 		return
 	}
 	redirect(response, request, "/accounts/password-reset/complete/")
@@ -421,6 +482,10 @@ func (handlers *AuthHandlers) renderLogin(
 	username string,
 	errors map[string][]string,
 ) {
+	var links []templ.Component
+	if !handlers.config.DisableSignup {
+		links = append(links, view.Link(signupAuthLink("/accounts/signup/", next), "Sign up"))
+	}
 	handlers.renderForm(response, request, "Sign in", view.FormData{
 		Action:       "/accounts/login/",
 		Method:       http.MethodPost,
@@ -444,7 +509,7 @@ func (handlers *AuthHandlers) renderLogin(
 			{Name: "next", Type: "hidden", Value: next},
 		},
 		SubmitLabel: "Sign in",
-	}, errors, view.Link(signupAuthLink("/accounts/signup/", next), "Sign up"))
+	}, errors, links...)
 }
 
 func (handlers *AuthHandlers) renderPasswordChange(
@@ -548,7 +613,7 @@ func (handlers *AuthHandlers) renderForm(
 		status = http.StatusUnprocessableEntity
 	}
 	content := view.Page(title, append([]templ.Component{view.Form(form)}, extra...)...)
-	if view.IsHTMX(request) {
+	if view.WantsFragment(request) {
 		content = view.Form(form)
 	}
 	err := view.Render(response, request, view.RenderOptions{

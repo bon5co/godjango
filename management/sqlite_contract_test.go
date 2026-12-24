@@ -26,7 +26,7 @@ func TestStartProjectSQLiteMigratesWithoutDatabaseURL(t *testing.T) {
 	if !strings.Contains(string(settings), `env.Secret("sqlite:./db.sqlite")`) {
 		t.Fatal("SQLite default missing")
 	}
-	for _, path := range []string{"cmd/server/main.go", "internal/project/services.go"} {
+	for _, path := range []string{"internal/project/site.go", "internal/project/services.go"} {
 		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
 		if err != nil {
 			t.Fatal(err)

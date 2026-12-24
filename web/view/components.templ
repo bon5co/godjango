@@ -30,13 +30,13 @@ templ Layout(document Document, content templ.Component) {
 					<link rel={ link.Rel } href={ link.Href }/>
 				}
 			}
-			<link rel="stylesheet" href="/static/godjango/godjango.css"/>
+			<link rel="stylesheet" href={ AssetURL("godjango.css") }/>
 			for _, stylesheet := range document.Stylesheets {
 				<link rel="stylesheet" href={ stylesheet }/>
 			}
-			<script defer src="/static/godjango/htmx-2.0.9.min.js"></script>
-			<script defer src="/static/godjango/alpine-3.15.12.min.js"></script>
-			<script defer src="/static/godjango/godjango.js"></script>
+			<script defer src={ AssetURL("htmx-2.0.9.min.js") }></script>
+			<script defer src={ AssetURL("alpine-3.15.12.min.js") }></script>
+			<script defer src={ AssetURL("godjango.js") }></script>
 			for _, script := range document.Scripts {
 				<script defer src={ script }></script>
 			}
@@ -69,7 +69,7 @@ templ Paragraph(message string) {
 }
 
 templ Link(href string, label string) {
-	<a href={ templ.SafeURL(href) }>{ label }</a>
+	<a href={ linkURL(href) }>{ label }</a>
 }
 
 templ Form(data FormData) {
@@ -145,9 +145,9 @@ templ Pagination(data PaginationData) {
 		<nav class="gd-pagination" aria-label="Pagination" hx-boost="true">
 			for _, page := range pages(data.Total) {
 				if page == data.Current {
-					<a href={ templ.SafeURL(data.URL(page)) } aria-current="page">{ page }</a>
+					<a href={ linkURL(data.URL(page)) } aria-current="page">{ page }</a>
 				} else {
-					<a href={ templ.SafeURL(data.URL(page)) }>{ page }</a>
+					<a href={ linkURL(data.URL(page)) }>{ page }</a>
 				}
 			}
 		</nav>

@@ -6,6 +6,10 @@ import (
 	"strings"
 )
 
+// Render writes options.Content as the response. A request of htmx that puts
+// the answer into a part of the page (WantsFragment) gets the content alone.
+// Every other request, a boosted and a history-restore one included, gets the
+// whole document.
 func Render(response http.ResponseWriter, request *http.Request, options RenderOptions) error {
 	if options.Content == nil {
 		return errors.New("godjango view: content component is required")
@@ -14,25 +18,28 @@ func Render(response http.ResponseWriter, request *http.Request, options RenderO
 	// og:image or canonical URL fails the whole response and the handler can
 	// serve a 500. Resolving it later would leave a 200 already committed and
 	// the error nowhere but a log.
+	fragment := WantsFragment(request)
 	var document Document
-	if !IsHTMX(request) {
+	if !fragment {
 		resolved, err := resolveDocument(request, options)
 		if err != nil {
 			return err
 		}
 		document = resolved
 	}
-	appendVary(response.Header(), "HX-Request")
+	// The body depends on all three, so a cache must keep the answers apart.
+	for _, header := range []string{"HX-Request", "HX-Boosted", "HX-History-Restore-Request"} {
+		appendVary(response.Header(), header)
+	}
 	response.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if options.CachePolicy != "" {
 		response.Header().Set("Cache-Control", string(options.CachePolicy))
 	}
+	if IsHTMX(request) && options.PushURL != "" {
+		response.Header().Set("HX-Push-Url", options.PushURL)
+	}
 	component := options.Content
-	if IsHTMX(request) {
-		if options.PushURL != "" {
-			response.Header().Set("HX-Push-Url", options.PushURL)
-		}
-	} else {
+	if !fragment {
 		component = Layout(document, component)
 	}
 	if options.Status != 0 {

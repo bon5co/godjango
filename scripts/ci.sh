@@ -12,7 +12,11 @@ require_database() {
 
 case "$gate" in
   format)
-    mapfile -t go_files < <(git ls-files '*.go')
+    # A loop, not mapfile: the bash that macOS ships is 3.2.
+    go_files=()
+    while IFS= read -r file; do
+      go_files+=("$file")
+    done < <(git ls-files '*.go')
     unformatted="$(gofmt -l "${go_files[@]}")"
     if [[ -n "$unformatted" ]]; then
       echo "gofmt required:" >&2
@@ -54,6 +58,13 @@ case "$gate" in
     go vet ./...
     (cd e2e && go vet -tags=e2e ./...)
     ;;
+  vulnerabilities)
+    # Fails on a vulnerability that the code reaches, not on one that only
+    # sits in a required module.
+    go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+    # The browser suite is test files only, behind the e2e build tag.
+    (cd e2e && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -test -tags=e2e ./...)
+    ;;
   race)
     go test -race ./...
     ;;
@@ -78,7 +89,7 @@ case "$gate" in
     go test -tags=e2e -count=1 -v ./...
     ;;
   *)
-    echo "usage: scripts/ci.sh {format|dependencies|licenses|build|vet|race|generated|integration|sqlite-integration|e2e}" >&2
+    echo "usage: scripts/ci.sh {format|dependencies|licenses|vulnerabilities|build|vet|race|generated|integration|sqlite-integration|e2e}" >&2
     exit 2
     ;;
 esac

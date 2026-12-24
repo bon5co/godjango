@@ -1,6 +1,9 @@
 package auth
 
-import "crypto/subtle"
+import (
+	"crypto/subtle"
+	"errors"
+)
 
 const (
 	SessionUserIDKey   = "_auth_user_id"
@@ -17,7 +20,13 @@ type Session interface {
 	Flush() error
 }
 
+var errNoSession = errors.New("godjango auth: there is no session")
+
+// Login signs user into session. It returns an error when session is nil.
 func Login(session Session, user *User, secret []byte) error {
+	if session == nil {
+		return errNoSession
+	}
 	currentUserID, authenticated := session.Get(SessionUserIDKey)
 	switch {
 	case authenticated && currentUserID != user.ID:
@@ -34,7 +43,11 @@ func Login(session Session, user *User, secret []byte) error {
 	return nil
 }
 
+// Logout ends session. It returns an error when session is nil.
 func Logout(session Session) error {
+	if session == nil {
+		return errNoSession
+	}
 	return session.Flush()
 }
 

@@ -31,39 +31,6 @@ func renderOrgPage(response http.ResponseWriter, request *http.Request, title st
 	}
 }
 
-// renderOrgForm renders a page holding one form, with status 422 when errors
-// is not empty. Errors under the "" key go to the form's error summary. An
-// HTMX request gets just the form, to swap in place, as the auth forms do.
-func renderOrgForm(response http.ResponseWriter, request *http.Request, title string, form view.FormData, errors map[string][]string) {
-	response.Header().Set("X-CSRF-Token", web.CSRFToken(request))
-	form.CSRFToken = web.CSRFToken(request)
-	if form.Method == "" {
-		form.Method = http.MethodPost
-	}
-	form.ErrorSummary = errors[""]
-	for index := range form.Fields {
-		form.Fields[index].Errors = errors[form.Fields[index].Name]
-	}
-	status := http.StatusOK
-	if len(errors) > 0 {
-		status = http.StatusUnprocessableEntity
-	}
-	content := view.Page(title, view.Form(form))
-	if view.IsHTMX(request) {
-		content = view.Form(form)
-	}
-	err := view.Render(response, request, view.RenderOptions{
-		Title:       title,
-		Content:     content,
-		CSRFToken:   web.CSRFToken(request),
-		CachePolicy: view.NoStore,
-		Status:      status,
-	})
-	if err != nil {
-		slog.ErrorContext(request.Context(), "organization form render failed", "title", title, "error", err)
-	}
-}
-
 // signOutForm is the Sign out button (S15a): a form posting to
 // /accounts/logout/ with the CSRF token, the same logout the login page's
 // session uses. The default organization home and the organization list carry

@@ -1,7 +1,10 @@
 package web
 
 import (
+	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -28,10 +31,12 @@ import (
 //	}.Middleware()
 //
 // Prefixes match the same way StatelessPaths does -- exactly, or at a segment
-// boundary -- so "/api" covers "/api/uploads" and does not cover "/apiary", and
-// a path is cleaned before matching so "/api/../admin" is matched as "/admin".
-// When two prefixes both match, the longer one wins, so a general "/api" rule
-// can be narrowed by a specific "/api/uploads" one without ordering mattering.
+// boundary -- so "/api" covers "/api/uploads" and does not cover "/apiary". A
+// path with dot segments or repeated slashes, such as "/api/../admin", gets
+// Default, whatever its cleaned form would match. When two prefixes both match,
+// the longer one wins, so a general "/api" rule can be narrowed by a specific
+// "/api/uploads" one without ordering mattering. Two prefixes that mean the same
+// path, such as "/api" and "/api/", are refused.
 type BodyLimits struct {
 	// Default applies to every path no prefix claims. Zero or negative is a
 	// configuration error, refused by Validate and by Middleware, because a
@@ -60,7 +65,10 @@ func (limits BodyLimits) Validate() error {
 	if limits.Default <= 0 {
 		return errBodyLimit("default body limit must be greater than zero")
 	}
-	for prefix, limit := range limits.ByPrefix {
+	// In order, so that one configuration is always refused with one message.
+	declared := make(map[string]string, len(limits.ByPrefix))
+	for _, prefix := range slices.Sorted(maps.Keys(limits.ByPrefix)) {
+		limit := limits.ByPrefix[prefix]
 		trimmed := strings.TrimSpace(prefix)
 		if trimmed == "" {
 			return errBodyLimit("body limit prefix is empty")
@@ -71,6 +79,11 @@ func (limits BodyLimits) Validate() error {
 		if limit <= 0 {
 			return errBodyLimit("body limit for " + prefix + " must be greater than zero")
 		}
+		normalized := normalizePrefix(trimmed)
+		if other, taken := declared[normalized]; taken {
+			return errBodyLimit(fmt.Sprintf("body limit prefixes %q and %q mean the same path", other, prefix))
+		}
+		declared[normalized] = prefix
 	}
 	return nil
 }
@@ -105,9 +118,9 @@ func (limits BodyLimits) Middleware() Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 			limit := limits.Default
-			path := requestPath(request)
+			path, clean := requestPath(request)
 			for _, prefix := range prefixes {
-				if matchesPrefix(path, prefix) {
+				if clean && matchesPrefix(path, prefix) {
 					limit = byNormalized[prefix]
 					break
 				}
@@ -119,7 +132,7 @@ func (limits BodyLimits) Middleware() Middleware {
 				reject(response, request, limit)
 				return
 			}
-			request.Body = http.MaxBytesReader(response, request.Body, limit)
+			request.Body = http.MaxBytesReader(serverWriter(response), request.Body, limit)
 			next.ServeHTTP(response, request)
 		})
 	}
@@ -131,10 +144,13 @@ func (limits BodyLimits) Middleware() Middleware {
 // configuration.
 func (limits BodyLimits) LimitFor(path string) int64 {
 	best := limits.Default
+	if path != cleanPath(path) {
+		return best
+	}
 	bestLength := -1
 	for prefix, limit := range limits.ByPrefix {
 		normalized := normalizePrefix(strings.TrimSpace(prefix))
-		if matchesPrefix(cleanPath(path), normalized) && len(normalized) > bestLength {
+		if matchesPrefix(path, normalized) && len(normalized) > bestLength {
 			best, bestLength = limit, len(normalized)
 		}
 	}

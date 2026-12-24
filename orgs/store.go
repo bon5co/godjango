@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/bon5co/godjango/database"
+	"github.com/bon5co/godjango/internal/uuidspelling"
 	"github.com/google/uuid"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect"
@@ -74,11 +76,19 @@ func (store *Store) OrganizationBySlug(ctx context.Context, slug string) (*Organ
 
 // OrganizationByID returns the organization with this id, or ErrNotFound.
 func (store *Store) OrganizationByID(ctx context.Context, id string) (*Organization, error) {
+	id, ok := canonicalID(id)
+	if !ok {
+		return nil, ErrNotFound
+	}
 	return organizationWhere(ctx, store.db, "id = ?", id)
 }
 
 // PersonalOrganization returns a user's personal organization, or ErrNotFound.
 func (store *Store) PersonalOrganization(ctx context.Context, userID string) (*Organization, error) {
+	userID, ok := canonicalID(userID)
+	if !ok {
+		return nil, ErrNotFound
+	}
 	return organizationWhere(ctx, store.db, "personal_user_id = ?", userID)
 }
 
@@ -96,6 +106,11 @@ func organizationWhere(ctx context.Context, idb bun.IDB, condition string, value
 
 // Membership returns the user's membership in the organization, or ErrNotFound.
 func (store *Store) Membership(ctx context.Context, organizationID, userID string) (*Membership, error) {
+	organizationID, organizationOK := canonicalID(organizationID)
+	userID, userOK := canonicalID(userID)
+	if !organizationOK || !userOK {
+		return nil, ErrNotFound
+	}
 	membership := new(Membership)
 	err := store.db.NewSelect().
 		Model(membership).
@@ -114,6 +129,10 @@ func (store *Store) Membership(ctx context.Context, organizationID, userID strin
 // UserMemberships lists the organizations a user belongs to, ordered by
 // organization name then slug.
 func (store *Store) UserMemberships(ctx context.Context, userID string) ([]UserMembership, error) {
+	userID, ok := canonicalID(userID)
+	if !ok {
+		return []UserMembership{}, nil
+	}
 	type row struct {
 		ID             string    `bun:"id"`
 		Name           string    `bun:"name"`
@@ -160,6 +179,10 @@ func (store *Store) UserMemberships(ctx context.Context, userID string) ([]UserM
 // Members lists an organization's members with their usernames and emails,
 // ordered by role (owner, admin, member) then username.
 func (store *Store) Members(ctx context.Context, organizationID string) ([]Member, error) {
+	organizationID, ok := canonicalID(organizationID)
+	if !ok {
+		return []Member{}, nil
+	}
 	type row struct {
 		UserID   string    `bun:"user_id"`
 		Username string    `bun:"username"`
@@ -190,18 +213,97 @@ func (store *Store) Members(ctx context.Context, organizationID string) ([]Membe
 	return members, nil
 }
 
-// CountOwners returns how many owners the organization has.
+// CountOwners returns how many owners the organization has, deactivated ones
+// included. The last-owner rule counts active owners only (MemberFacts.Owners).
 func (store *Store) CountOwners(ctx context.Context, organizationID string) (int, error) {
-	return countOwners(ctx, store.db, organizationID)
-}
-
-func countOwners(ctx context.Context, idb bun.IDB, organizationID string) (int, error) {
+	organizationID, ok := canonicalID(organizationID)
+	if !ok {
+		return 0, nil
+	}
 	var owners int
-	err := idb.NewRaw(
+	err := store.db.NewRaw(
 		"SELECT count(*) FROM orgs_memberships WHERE organization_id = ? AND role = ?",
 		organizationID, RoleOwner,
 	).Scan(ctx, &owners)
 	return owners, err
+}
+
+// activeOwners returns the ids of the owners of the organization whose account
+// is active.
+func activeOwners(ctx context.Context, idb bun.IDB, organizationID string) (map[string]bool, error) {
+	var ids []string
+	err := idb.NewSelect().
+		TableExpr("orgs_memberships AS m").
+		Join("JOIN auth_users AS u ON u.id = m.user_id").
+		ColumnExpr("m.user_id").
+		Where("m.organization_id = ?", organizationID).
+		Where("m.role = ?", RoleOwner).
+		Where("u.is_active = ?", true).
+		Scan(ctx, &ids)
+	if err != nil {
+		return nil, err
+	}
+	owners := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		owners[id] = true
+	}
+	return owners, nil
+}
+
+// ownersFor is the number of owners the last-owner rule counts when it decides
+// about target: the active owners, and the target itself when it is an owner,
+// active or not. A target that is an owner is the last one when that is 1.
+func ownersFor(active map[string]bool, targetID string, role Role) int {
+	if role == RoleOwner && !active[targetID] {
+		return len(active) + 1
+	}
+	return len(active)
+}
+
+// canonicalID returns the lower-case hyphenated form of a UUID, and false for a
+// value that is not a UUID. No row has such an id, and the id columns are uuid
+// on PostgreSQL, which would fail the query where SQLite matches nothing.
+func canonicalID(id string) (string, bool) {
+	return uuidspelling.Canonical(id)
+}
+
+// lockUsers takes the rows of the users a write refers to, before the write
+// locks anything else: FOR KEY SHARE on PostgreSQL, in the order of the ids, in
+// a statement of its own. A delete of a user locks that row first too, and only
+// then do the organizations and their children follow, so a write and a delete
+// of its user take turns: neither deadlocks, and nobody is given a membership
+// while being deleted. A user who is not there, or is gone once the lock is
+// granted, is ErrNotFound. SQLite has one writer at a time, so there it only
+// looks the users up.
+func lockUsers(ctx context.Context, idb bun.IDB, userIDs ...string) error {
+	slices.Sort(userIDs)
+	userIDs = slices.Compact(userIDs)
+	query := idb.NewSelect().TableExpr("auth_users").Column("id").
+		Where("id IN (?)", bun.In(userIDs)).
+		Order("id")
+	if idb.Dialect().Name() == dialect.PG {
+		query = query.For("KEY SHARE")
+	}
+	var found []string
+	if err := query.Scan(ctx, &found); err != nil {
+		return err
+	}
+	if len(found) != len(userIDs) {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// requireID returns ErrNotFound when the table has no row with the id.
+func requireID(ctx context.Context, idb bun.IDB, table, id string) error {
+	var count int
+	if err := idb.NewSelect().TableExpr(table).ColumnExpr("count(*)").Where("id = ?", id).Scan(ctx, &count); err != nil {
+		return err
+	}
+	if count == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // SlugTaken reports whether any organization uses the slug.
@@ -215,14 +317,26 @@ func slugTaken(ctx context.Context, idb bun.IDB, slug string) (bool, error) {
 	return count > 0, err
 }
 
-// AddMembership adds a user to an organization with a role. A user who is
-// already a member makes it fail; callers that need "already a member" check
-// first or run it in a transaction with the check.
+// AddMembership adds a user to an organization with a role. It returns
+// ErrNotFound when there is no such organization or user. A user who is already
+// a member makes it fail; callers that need "already a member" check first or
+// run it in a transaction with the check.
 func (store *Store) AddMembership(ctx context.Context, organizationID, userID string, role Role) error {
 	if !role.Valid() {
 		return fmt.Errorf("godjango orgs: invalid role %q", string(role))
 	}
+	organizationID, organizationOK := canonicalID(organizationID)
+	userID, userOK := canonicalID(userID)
+	if !organizationOK || !userOK {
+		return ErrNotFound
+	}
 	return store.RunInTx(ctx, func(ctx context.Context, tx bun.IDB) error {
+		if err := lockUsers(ctx, tx, userID); err != nil {
+			return err
+		}
+		if err := requireID(ctx, tx, "orgs_organizations", organizationID); err != nil {
+			return err
+		}
 		_, err := tx.NewInsert().Model(&Membership{
 			OrganizationID: organizationID,
 			UserID:         userID,
@@ -246,15 +360,22 @@ type NewOrganization struct {
 
 // CreateOrganization creates a (non-personal) organization and its owner
 // membership in one transaction. It returns ErrInvalidSlug or ErrSlugTaken for
-// a bad explicit slug.
+// a bad explicit slug, and ErrNotFound when there is no user to own it.
 func (store *Store) CreateOrganization(ctx context.Context, input NewOrganization) (*Organization, error) {
+	ownerID, ok := canonicalID(input.OwnerID)
+	if !ok {
+		return nil, ErrNotFound
+	}
 	var organization *Organization
 	err := store.RunInTx(ctx, func(ctx context.Context, tx bun.IDB) error {
+		if err := lockUsers(ctx, tx, ownerID); err != nil {
+			return err
+		}
 		created, err := createOrganization(ctx, tx, store.now(), createParams{
 			Name:     input.Name,
 			Slug:     input.Slug,
 			SlugBase: SlugFromName(input.Name),
-			OwnerID:  input.OwnerID,
+			OwnerID:  ownerID,
 		})
 		organization = created
 		return err

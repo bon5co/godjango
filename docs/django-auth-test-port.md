@@ -48,7 +48,7 @@ Do not port implementation accidents:
 | models | 57 | Adapt users, groups, permissions, normalization |
 | hashers | 48 | Adapt supported formats, upgrades, unusable passwords, constant-time checks |
 | validators | 31 | Adapt user/password validation |
-| remote user | 31 | Defer until pluggable backends land |
+| remote user | 31 | Deferred: there is no remote-user sign-in |
 | decorators/middleware/mixins | 73 | Adapt into Go middleware contracts |
 | checks/migrations | 31 | Replace with Go config validation and GoDjangGo migration tests |
 | tokens | 11 | Adapt fully |
@@ -70,13 +70,11 @@ The first executable Go contracts cover:
 - login/logout session rotation and invalidation
 - password reset token expiry and invalidation
 
-The contracts were committed as a compiling, intentionally failing baseline
-before implementation. The in-memory domain slice now passes. Bun-backed
-persistence, HTTP flows, and the remaining upstream behaviors stay in separate
-test-first slices so each contract is red before its implementation lands.
+Each contract was written before its implementation, as a compiling test that
+failed. Bun-backed persistence and the HTTP flows have contracts of their own.
 
-## Later verification
+## Verification
 
-Database behaviors run against branch-scoped PostgreSQL through migrations.
-HTTP flows run against a production-built example application using real browser
-clicks. Unit tests alone will not close the user-system milestone.
+Database behaviors run against PostgreSQL and SQLite through migrations.
+HTTP flows also run against a production-built generated application using real
+browser clicks, see the [E2E plan](user-system-e2e-plan.md).

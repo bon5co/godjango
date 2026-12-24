@@ -107,11 +107,11 @@ func TestSaveAndDeleteSessionSucceedWhenTheRowIsBusyWhateverTheDefaultIsolation(
 			}
 
 			saveKey := fmt.Sprintf("save-%d", time.Now().UnixNano())
-			if err := store.SaveSession(ctx, auth.StoredSession{Key: saveKey, Data: []byte("first"), ExpiresAt: future}); err != nil {
+			if err := store.CreateSession(ctx, auth.StoredSession{Key: saveKey, Data: []byte("first"), ExpiresAt: future}); err != nil {
 				t.Fatal(err)
 			}
 			err := busy(saveKey, func() error {
-				return store.SaveSession(ctx, auth.StoredSession{Key: saveKey, Data: []byte("second"), ExpiresAt: future})
+				return store.UpdateSession(ctx, auth.StoredSession{Key: saveKey, Data: []byte("second"), ExpiresAt: future})
 			})
 			if err != nil {
 				t.Errorf("SaveSession of a row another request committed first failed (default_transaction_isolation=%q), want success: %v", level, err)
@@ -121,7 +121,7 @@ func TestSaveAndDeleteSessionSucceedWhenTheRowIsBusyWhateverTheDefaultIsolation(
 			}
 
 			deleteKey := fmt.Sprintf("delete-%d", time.Now().UnixNano())
-			if err := store.SaveSession(ctx, auth.StoredSession{Key: deleteKey, Data: []byte("first"), ExpiresAt: future}); err != nil {
+			if err := store.CreateSession(ctx, auth.StoredSession{Key: deleteKey, Data: []byte("first"), ExpiresAt: future}); err != nil {
 				t.Fatal(err)
 			}
 			err = busy(deleteKey, func() error { return store.DeleteSession(ctx, deleteKey) })
@@ -146,17 +146,17 @@ func TestSessionWritesInsideRunInTxTakeTheTransactionsIsolationAndRollBackWithIt
 			rollback := errors.New("roll it back")
 
 			err := store.RunInTx(ctx, func(ctx context.Context, tx *auth.BunStore) error {
-				if err := tx.SaveSession(ctx, auth.StoredSession{Key: "inside", Data: []byte("x"), ExpiresAt: future}); err != nil {
+				if err := tx.CreateSession(ctx, auth.StoredSession{Key: "inside", Data: []byte("x"), ExpiresAt: future}); err != nil {
 					return err
 				}
-				if err := tx.SaveSession(ctx, auth.StoredSession{Key: "dead", Data: []byte("x"), ExpiresAt: past}); err != nil {
+				if err := tx.CreateSession(ctx, auth.StoredSession{Key: "dead", Data: []byte("x"), ExpiresAt: past}); err != nil {
 					return err
 				}
 				if deleted, err := tx.DeleteExpiredSessions(ctx, time.Now()); err != nil || deleted != 1 {
 					t.Errorf("DeleteExpiredSessions inside the transaction = %d err %v, want 1", deleted, err)
 				}
-				if err := tx.DeleteSession(ctx, "inside-not-there"); err != nil {
-					return err
+				if err := tx.DeleteSession(ctx, "inside-not-there"); !errors.Is(err, auth.ErrSessionNotFound) {
+					t.Errorf("DeleteSession of a missing key inside the transaction = %v, want ErrSessionNotFound", err)
 				}
 				return rollback
 			})

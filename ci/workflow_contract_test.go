@@ -13,7 +13,7 @@ func TestWorkflowPinsToolsAndExposesEveryRequiredGate(t *testing.T) {
 	}
 	workflow := string(content)
 	for _, fragment := range []string{
-		"GO_VERSION: 1.26.5",
+		"GO_VERSION: 1.26.12",
 		"actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd",
 		"actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c",
 		"actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",

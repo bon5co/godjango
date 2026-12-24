@@ -13,6 +13,10 @@ import (
 // update that waited for a row lock and finds the row deleted matches nothing,
 // instead of failing with a serialization error.
 func (store *Store) RenameOrganization(ctx context.Context, organizationID, name string) error {
+	organizationID, ok := canonicalID(organizationID)
+	if !ok {
+		return ErrNotFound
+	}
 	return store.RunInTx(ctx, func(ctx context.Context, tx bun.IDB) error {
 		result, err := tx.NewRaw(
 			"UPDATE orgs_organizations SET name = ? WHERE id = ?", name, organizationID,
@@ -29,6 +33,10 @@ func (store *Store) RenameOrganization(ctx context.Context, organizationID, name
 // ErrPersonalDelete whatever the caller's role, and an organization that is
 // already gone answers ErrNotFound.
 func (store *Store) DeleteOrganization(ctx context.Context, organizationID string) error {
+	organizationID, ok := canonicalID(organizationID)
+	if !ok {
+		return ErrNotFound
+	}
 	return store.RunInTx(ctx, func(ctx context.Context, tx bun.IDB) error {
 		result, err := tx.NewRaw(
 			"DELETE FROM orgs_organizations WHERE id = ? AND personal_user_id IS NULL", organizationID,

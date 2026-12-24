@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -33,6 +34,8 @@ func TestStartProjectCreatesBuildablePinnedProject(t *testing.T) {
 		"internal/project/apps.go",
 		"internal/project/commands.go",
 		"internal/project/settings.go",
+		"internal/project/site.go",
+		"internal/project/home.go",
 	} {
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(name))); err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -51,19 +54,16 @@ func TestStartProjectCreatesBuildablePinnedProject(t *testing.T) {
 			t.Fatalf("go.mod %q does not contain %q", module, fragment)
 		}
 	}
-	server, err := os.ReadFile(filepath.Join(root, "cmd", "server", "main.go"))
+	site, err := os.ReadFile(filepath.Join(root, "internal", "project", "site.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, fragment := range []string{
-		"Services: web.RuntimeServices{",
-		"Database:",
-		"Users:",
-		"AuthStore:",
-		"Login:",
+	for _, field := range []string{
+		"Project", "Database", "AuthStoreOptions", "Secret", "Port", "Sessions", "CSRF",
+		"StatelessPaths", "Middleware", "DisableSignup", "SendReset", "Routes",
 	} {
-		if !strings.Contains(string(server), fragment) {
-			t.Errorf("generated server missing runtime dependency %q", fragment)
+		if !regexp.MustCompile(`(?m)^\t\t` + field + `:\s+\S`).Match(site) {
+			t.Errorf("site.go does not set %s:\n%s", field, site)
 		}
 	}
 	// How the application is assembled belongs in the settings file, where it
@@ -101,11 +101,11 @@ func TestStartProjectCreatesBuildablePinnedProject(t *testing.T) {
 	if csrf := strings.Index(settingsSource, "services.CSRF.Middleware"); trustedProxy > csrf {
 		t.Error("generated settings resolve the request scheme after CSRF reads it")
 	}
-	if !strings.Contains(string(server), "configuredproject.Middleware(settings") {
-		t.Error("generated server does not take its middleware chain from the settings file")
+	if !strings.Contains(string(site), "return Middleware(settings, services)") {
+		t.Error("the site does not take its middleware chain from the settings file")
 	}
-	if !strings.Contains(string(server), "configuredproject.StatelessPaths().Validate()") {
-		t.Error("generated server does not validate its stateless path prefixes at startup")
+	if !regexp.MustCompile(`StatelessPaths:\s+StatelessPaths\(\),`).Match(site) {
+		t.Error("the site does not hand over its stateless paths, which web.Main validates")
 	}
 
 	runGo(t, root, "test", "./...")

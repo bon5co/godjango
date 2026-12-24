@@ -17,8 +17,9 @@ import (
 //
 // A prefix matches the request path exactly or at a segment boundary, so
 // "/api" covers "/api" and "/api/ping" and does not cover "/apiary". Prefixes
-// are matched against the cleaned request path, so "/api/../admin" is matched
-// as "/admin" and stays stateful.
+// are matched against the path as the router matches it, and only when that
+// path is clean: one with dot segments or repeated slashes, such as
+// "/api/../admin", is never stateless.
 //
 // Exempting a path removes authentication from it as well as session storage.
 // Handlers under a stateless prefix always observe an anonymous request:
@@ -53,7 +54,10 @@ func (paths StatelessPaths) Match(request *http.Request) bool {
 	if request == nil {
 		return false
 	}
-	path := requestPath(request)
+	path, clean := requestPath(request)
+	if !clean {
+		return false
+	}
 	for _, prefix := range paths {
 		if matchesPrefix(path, normalizePrefix(prefix)) {
 			return true
@@ -101,14 +105,21 @@ func markStateless(request *http.Request) *http.Request {
 	return request.WithContext(context.WithValue(request.Context(), statelessContextKey{}, true))
 }
 
-func requestPath(request *http.Request) string {
-	path := request.URL.EscapedPath()
+// requestPath is the path the router matches, and whether prefixes may be
+// matched against it. A router takes dot segments and repeated slashes
+// literally, so a path that differs from its cleaned form can reach a route its
+// cleaned form does not name: no prefix applies to it.
+func requestPath(request *http.Request) (string, bool) {
+	// The routers match the raw form of the URL when it has one. EscapedPath
+	// is not that form when the raw one holds a character it would encode.
+	path := request.URL.RawPath
+	if path == "" {
+		path = request.URL.EscapedPath()
+	}
 	if path == "" {
 		path = "/"
 	}
-	// CleanPath collapses "." and ".." and duplicate separators, so a caller
-	// cannot reach a stateful route through a prefix that looks stateless.
-	return cleanPath(path)
+	return path, path == cleanPath(path)
 }
 
 func cleanPath(path string) string {

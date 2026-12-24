@@ -4,13 +4,17 @@ GoDjangGo's HTTP layer stays on `net/http`. It uses two mature, narrow
 libraries: Chi for explicit route and middleware composition, and SCS for
 session lifecycle. Bun remains behind the auth/session persistence boundary.
 
+A project that moves from an earlier version reads
+[Upgrading to v1.0.0](upgrading.md).
+
 Generated applications compile this stack into `cmd/server`. Startup loads the
 complete typed runtime environment before opening a listener:
 
 - `DATABASE_URL`: required secret
 - `SESSION_SECRET`: required secret
 - `DEBUG`: optional, default `false`
-- `PORT`: optional, default `8000`
+- `PORT`: optional. Not set, the server listens on `127.0.0.1:8000`; set, it
+  listens on that port on every interface
 - `TRUST_PROXY_HEADERS`: optional, default `false`
 
 Database-only management commands load only `DATABASE_URL`; they do not require
@@ -24,10 +28,10 @@ Generated servers declare middleware in source, in this order:
 | --- | --- | --- |
 | 1 | trusted proxy | Resolve the client's real address and scheme, or refuse to |
 | 2 | request ID | Preserve a valid edge ID or generate 128 random bits |
-| 3 | recovery | Convert panics to a structured error without leaking values |
+| 3 | recovery | Convert panics to a structured error without leaking values ([panics](#errors-panics-and-logs)) |
 | 4 | secure headers | CSP, HSTS in HTTPS mode, frame/content/referrer policy |
 | 5 | body limit | Reject declared and streaming bodies over 1 MiB |
-| 6 | sessions | Load/save an opaque SCS token through PostgreSQL |
+| 6 | sessions | Load/save an opaque SCS token through the database |
 | 7 | CSRF | Masked synchronizer token, same-origin validation, secure cookie |
 | 8 | authentication | Load and validate the session user and auth hash |
 
@@ -37,11 +41,11 @@ can declare routes that skip all three. See [Stateless paths](#stateless-paths).
 ## Stateless paths
 
 The stateful part of the chain is not free, and it is not conditional on the
-caller wanting it. CSRF asks the session for a secret on every request, which
-creates a session for a caller that arrived without one, which writes a row.
-An endpoint serving JSON to programs therefore pays a database round trip and
-stores a session per request, for state nothing in the request or the response
-refers to.
+caller wanting it. A request that carries a session cookie has its session
+loaded and its user looked up, and CSRF issues a secret to a caller that arrived
+without one. With `CSRFConfig.UseSessions` that secret lives in the session, so
+an endpoint serving JSON to programs pays a database round trip and stores a
+session per request, for state nothing in the request or the response refers to.
 
 Measured on the development VM against a handler that encodes a 16-byte JSON
 body, 50 connections for 20 seconds:
@@ -95,8 +99,9 @@ tested, not in a deployment setting that can be edited with no record.
 
 A prefix matches a path exactly or at a segment boundary, so `/api` covers
 `/api` and `/api/ping` and does not cover `/apiary`. Prefixes are matched
-against the resolved path, so `/api/../admin` is matched as `/admin` and stays
-stateful. The server refuses to start on a prefix that is empty, does not begin
+against the path as the router matches it, and only when that path is clean: a
+path with dot segments or repeated slashes, such as `/api/../admin` or
+`//api/ping`, is never stateless. The server refuses to start on a prefix that is empty, does not begin
 at the root, or resolves to `/`, because each of those silently exempts either
 nothing or everything.
 
@@ -104,7 +109,8 @@ nothing or everything.
 also skips authentication, so under a stateless prefix `CurrentUser` reports no
 user, `CSRFToken` returns the empty string, and `RequireAuthentication` and
 `RequirePermission` refuse the request. That is the intended failure direction —
-they fail closed — but it means anything a stateless route authorizes has to
+they fail closed, and `auth.Login` and `auth.Logout` return an error there —
+but it means anything a stateless route authorizes has to
 travel in the request itself, as a bearer credential the handler checks. A
 handler mounted both inside and outside a stateless prefix can tell which chain
 it is on with `web.IsStateless`.
@@ -128,8 +134,11 @@ Trust is off by default, so an unconfigured application believes nothing and
 reports the connection it actually accepted. Declare it one of two ways:
 
 - `Networks`: exact `netip.Prefix` values for infrastructure-controlled proxies.
-  `X-Forwarded-For` is walked from the trusted edge toward the client and stops
-  at the first untrusted address, so a client-prepended value never wins.
+  `X-Forwarded-For` is read from the right, and the first entry outside these
+  networks is the client. Entries further left are never looked at, so a
+  client-prepended value never wins. An entry is an address, `address:port`,
+  `[v6]` or `[v6]:port`. When an entry that has to be read is none of these, or
+  every entry is trusted, `RemoteIP` is the address of the peer.
 - `TrustAnyPeer`: for platforms that place the application behind their own
   proxy without promising a fixed proxy address, where the guarantee has to be
   topological — nothing but the proxy can open a connection to the port.
@@ -165,7 +174,7 @@ hop last, and the nearest hop's entry is the one believed. A proxy that adds to
 a header rather than replacing it leaves the client's own value in front of its
 own, and reading that would let a prepended value decide the answer.
 
-### Upgrading an existing project
+### Adding the proxy middleware to an older project
 
 A project scaffolded before this middleware existed keeps working over plain
 HTTP and keeps failing behind a TLS-terminating proxy until it is wired up. Add
@@ -176,8 +185,12 @@ TrustAnyPeer: settings.TrustProxyHeaders})` first in the middleware list in
 `cmd/server/main.go`, and set `TRUST_PROXY_HEADERS=true` in the deployment
 environment. New projects get all three from the scaffold.
 
-Applications implement `Routes(chi.Router)` explicitly. The project registry
-invokes route providers in declared app order. Authorization uses
+Applications implement `Routes(chi.Router)` or `RoutesWithServices`
+explicitly. The project registry invokes route providers in declared app order.
+`HEAD` is answered wherever `GET` is, with the same status and headers and no
+body; a route registered for `HEAD` keeps its own handler. A `HEAD` request
+runs the `GET` handler to its end, so a route that streams without end registers
+its own `HEAD` handler. Authorization uses
 `RequireAuthentication` and `RequirePermission`; direct, group, inactive, and
 superuser behavior comes from the auth domain backend.
 
@@ -208,18 +221,110 @@ both modes.
 ## Sessions and CSRF
 
 Session cookies are `HttpOnly`, default to `SameSite=Lax`, and can be marked
-`Secure`. SCS tokens are hashed before storage, so PostgreSQL never contains
-the bearer token held by the browser. Login, password change, and user changes
-rotate the session token; logout destroys the row and expires the cookie.
-Password-hash changes invalidate any other existing session on its next
+`Secure`. SCS tokens are hashed before storage, so the database never contains
+the bearer token held by the browser. Signing in, changing the password and a
+change of user rotate the session token; logout destroys the row and expires the
+cookie. Password-hash changes invalidate any other existing session on its next
 request.
 
-CSRF secrets live inside the server-side session. Each exposed token has a new
-random mask, while validation compares the recovered secret in constant time.
-Unsafe methods accept `X-CSRF-Token` or the `csrf_token` form field. A supplied
-`Origin` must exactly match the host and the client's scheme, which behind a
-trusted proxy is the forwarded one rather than the connection's. Login and password
-change rotate both session and CSRF secrets.
+### When a session is written
+
+SCS supplies the token, its hash, the encoding of the values and the cookie.
+When and how a session is written is decided by `web.Sessions`:
+
+- A request that did not change its session writes nothing before its handler
+  has returned. With an idle timeout the expiry is then moved, without rewriting
+  the data; a failure of that is logged and does not affect the response. A
+  request without a session, or whose cookie names none, that changes nothing
+  writes nothing and gets no cookie.
+- A request that changed its session has it saved before the first byte of the
+  response reaches the client. Until then the response is held in memory: until
+  the handler returns, flushes, or has written more than 1 MiB. Storing the value that is
+  already there is no change.
+- On SQLite the save needs the database's only connection. A request that
+  changed its session and then sends more than 1 MiB, or flushes, while it holds
+  that connection (rows it is still reading, or an open transaction) waits 5
+  seconds for it and answers `500` `session_unavailable`. Change the session
+  after the rows are closed, or read the rows first.
+- A session changed after the response has started is saved when the handler
+  returns, if the client already holds its cookie. A new or renewed token cannot
+  reach the client any more: nothing is stored and a warning is logged. Change
+  the session before writing the response.
+- When the save fails, the answer is `500` `session_unavailable` with nothing of
+  the handler's response and no session cookie, and later writes of the handler
+  return an error. The cause is logged with the request ID.
+- Every write has its own deadline of 5 seconds and does not end when the client
+  goes away.
+- `Cycle` and `Flush` do not touch the database when they are called, so
+  `auth.Login` and `auth.Logout` work inside `database.RunInTx` on SQLite.
+- A session that was deleted (sign-out, another user signing in, a changed
+  password, a sweep) is not written again by a request that was already running.
+  The request's change is dropped and its response is sent without a session
+  cookie. Only what the request put after its own `Cycle` or `Flush`, a sign-in
+  included, becomes a session of its own.
+- A response carries at most one session cookie. With
+  `SessionConfig.Persistent` it expires with the session's lifetime; the idle
+  timeout is enforced by the server.
+
+The response writer a handler gets implements `http.Flusher`, and for
+`http.ResponseController` also `Hijack`, the read and write deadlines and full
+duplex. It has no `Unwrap`. `Hijack` saves a changed session first; a new or
+renewed token cannot reach the client on a hijacked connection, so nothing is
+stored and a warning is logged.
+
+`web.NewSessions` takes any `scs.Store`. With a store other than
+`*web.SessionStore` the middleware looks for a stored session before it writes
+it, and a delete that falls between the two is undone.
+
+### The session store
+
+`web.SessionStore` keeps sessions in a `web.PersistentSessionStore`, which
+`*auth.BunStore` implements:
+
+```go
+type PersistentSessionStore interface {
+	// StoredSession returns the session, or auth.ErrSessionNotFound.
+	StoredSession(ctx context.Context, key string) (auth.StoredSession, error)
+	// CreateSession stores a session that does not exist yet.
+	CreateSession(ctx context.Context, session auth.StoredSession) error
+	// UpdateSession replaces the data and the expiry of a session that still
+	// exists, and returns auth.ErrSessionNotFound when it does not.
+	UpdateSession(ctx context.Context, session auth.StoredSession) error
+	// ExtendSession moves the expiry of a session that still exists, and
+	// returns auth.ErrSessionNotFound when it does not.
+	ExtendSession(ctx context.Context, key string, expiresAt time.Time) error
+	// DeleteSession removes the session and returns auth.ErrSessionNotFound
+	// when it does not exist.
+	DeleteSession(ctx context.Context, key string) error
+}
+```
+
+`SessionStore` keeps the methods of an `scs.Store`, where `Commit` updates a
+session or creates it, and adds `CreateCtx`, `UpdateCtx` and `ExtendCtx`.
+
+`web.NewSessionStore` returns an error for a store that has a method
+`SaveSession(context.Context, auth.StoredSession) error`. Nothing calls it:
+`CreateSession`, `UpdateSession` and `ExtendSession` are the writes.
+
+### CSRF
+
+The secret is in the CSRF cookie, or in the session with
+`CSRFConfig.UseSessions` (see above). Each exposed token has a new random mask,
+and validation compares the recovered secret in constant time. Unsafe methods
+accept the `X-CSRF-Token` header or the `csrf_token` field of a urlencoded or
+multipart form; a file part of that name does not count. A request that sends
+the header is not parsed, so its handler can stream the parts. A multipart form
+without the header is parsed with at most 1 MiB of files in memory, the rest in
+temporary files that are removed when the request ends. A form over the body
+limit is `413` `body_too_large`, a malformed one `400` `invalid_form`.
+
+A supplied `Origin` must exactly match the host and the client's scheme, which
+behind a trusted proxy is the forwarded one rather than the connection's.
+
+Signing in and changing the password rotate both the session token and the CSRF
+secret. Signing out and signing in as another user replace the secret too, so a
+token issued before is refused. With `UseSessions`, signing out removes the
+session, and a new secret is made only when the same response asks for a token.
 
 ## User flows
 
@@ -230,9 +335,28 @@ The built-in routes provide:
 - POST-only, CSRF-protected logout;
 - authenticated password change with old-password verification;
 - password-reset request with identical public behavior for present and absent
-  email addresses;
-- expiring reset confirmation whose token becomes invalid after password
-  change.
+  email addresses, matched without regard to the case of ASCII letters, with the
+  address handed to the backend as it was typed, without the spaces around it;
+- expiring reset confirmation whose token becomes invalid after a password
+  change or a later sign-in.
+
+The login page trims spaces around the username and takes the password as typed.
+A refused sign-in costs one password hash whether the account exists or not, has
+no usable password, or holds a hash that cannot be read; the last is logged.
+Signing in on the login or signup page records `auth_users.last_login`; if that
+fails, nobody is signed in and the answer is `500` `auth_unavailable`. A custom
+`web.AuthBackend` records it when it has
+`RecordLogin(context.Context, *auth.User) error`, as `*auth.Manager` does.
+
+A `next` address is followed when `web.IsSafeRedirect` accepts it: a path of
+this site, or an address on the request's host or an allowed host. White space
+at either end, a control character or a backslash is refused. Of a host only the
+case of ASCII letters is ignored, and a target whose host holds anything outside
+ASCII, raw or percent-encoded, is refused. Write an internationalised host, in
+an allowed host or as the request has it, in its `xn--` form, such as
+`xn--bcher-kva.example`; a target in that form matches it. Otherwise the target
+is `/`. The login, signup, password-change and password-reset addresses
+without their final slash redirect to the page and keep the query.
 
 Authentication HTML uses the shared templ/HTMX presentation layer documented in
 [views](views.md).
@@ -242,6 +366,19 @@ server-owned database or auth services implement
 `RoutesWithServices(chi.Router, web.RuntimeServices)` instead. The explicit
 service value supplies the open database, user manager, auth store, and a
 session-safe `Login` function. Apps must not close server-owned services.
+
+`Login` changes the session at once. The time of the login is that of the call:
+`user.LastLogin` holds it when `Login` returns and it is what gets stored, so a
+token made from `user` afterwards stays valid. A token made after a `Login`
+that is not recorded is refused.
+
+The login is recorded (`last_login`) when the session is saved, before its first write and with a deadline of 5 seconds,
+so `Login` works inside `database.RunInTx`, also for a user that the
+transaction creates. When the record fails, the save has failed: the answer is
+`500` `session_unavailable` and nobody is signed in. Nothing is recorded when
+the session is not stored, or when `Flush` or another `Login` came after. A
+`Login` of who is signed in already changes no value: the login is recorded and
+the stored session is not rewritten.
 
 The generated `/healthz` endpoint sits outside session, CSRF, and authentication
 middleware. Readiness probes therefore do not create cookies or database rows.
@@ -258,7 +395,9 @@ the public reset response remains enumeration-safe.
 ## Signup
 
 Every generated project serves `GET` and `POST /accounts/signup/` from
-`web.AuthHandlers.Routes`, next to login. The page is titled `Sign up` and
+`web.AuthHandlers.Routes`, next to login, unless
+`AuthHandlerConfig.DisableSignup` (`Site.DisableSignup`) is set: then the page
+answers `404` and the login page does not link to it. The page is titled `Sign up` and
 has the fields `username` (Username), `email` (Email address), `password1`
 (Password), `password2` (Confirm password) and a hidden `next`, with the
 submit label `Sign up`.
@@ -279,6 +418,7 @@ email; a password is never written back into the page.
 | username over 150 characters, or a character outside letters, digits and `@ . + - _` (Unicode letters and digits are allowed, as in Django's `UnicodeUsernameValidator`) | `Enter a valid username: letters, digits and @/./+/-/_ only.` (`username`) |
 | username already exists, compared after NFKC normalisation | `A user with that username already exists.` (`username`) |
 | email not a plain address | `Enter a valid email address.` (`email`) |
+| email over 254 characters | `Ensure this value has at most 254 characters.` (`email`) |
 | password shorter than 8 characters | `Ensure this value has at least 8 characters.` (`password1`) |
 | the two passwords differ | `The two password fields did not match.` (`password2`) |
 
@@ -298,17 +438,48 @@ the POST like every other form. The login page links to
 `/accounts/signup/` and the signup page links to `/accounts/login/`; both
 links carry `?next=` (URL-escaped) when a `next` is present.
 
-## Server lifecycle
+## Starting the server
 
-`web.Server` owns read, write, idle, header, and graceful-shutdown timeouts.
-Cancellation stops new work and allows in-flight requests to finish within the
-declared shutdown window; expiration force-closes connections and returns the
-deadline error. Generated `runserver` forwards interrupts through the compiled
-project process.
+A generated `cmd/server` has one statement, `os.Exit(web.Main(...))`, and the
+project describes its server in `internal/project/site.go` as a `web.Site`.
+The framework assembles the rest. It checks the site's own values, then the
+project (`Project.Check`), then opens the database, then listens; a failure at
+one step ends the start before any later step. It listens on the address given
+as the only argument, else on `PORT` on every interface when that is set, else
+on `127.0.0.1:8000`, and prints `Listening on http://ADDRESS/`.
+
+`web.Site` requires `Project`, `Database.DSN`, `Secret`, `Middleware` and
+`SendReset`. `Routes` adds the project's own routes after those of the apps and
+the account pages, `RedirectHosts` names other hosts a sign-in may redirect to,
+and `Timeouts` changes the server's limits: 5s to read the headers, 30s to read
+a request, 30s to write a response, 2m for an idle connection and 10s to finish
+open requests at shutdown. A positive value replaces a default, a negative one
+switches that timeout off.
+
+`web.Server` is the part that serves. Cancellation stops new work and allows
+in-flight requests to finish within the shutdown window; expiry closes the
+connections and returns the deadline error.
+
+`godjango runserver` runs `./cmd/server` of the project on the address given,
+else on `127.0.0.1` with `PORT`, else on `127.0.0.1:8000`. It never listens on
+other interfaces by itself.
 
 Security-sensitive integration tests use isolated real PostgreSQL schemas and
 verify login, session rotation, password change, logout, row counts, and usable
 password hashes.
+
+## Errors, panics and logs
+
+Every `500` the package writes logs one error record with the request ID, the
+error code of the response and the error. A recovered panic logs the value and
+the stack. Passwords, session, CSRF and reset tokens and secrets are not logged.
+
+A panic before the response has started is answered with `500`
+`internal_error`; the headers that described the page that was not sent, such as
+`Location`, `Cache-Control`, `ETag` and every `HX-` header, are removed, while
+the security headers and the request ID stay. A panic after the response has
+started cuts the response off, so the client does not take it for the whole of
+it. `http.ErrAbortHandler` is passed on and not logged.
 
 ## Body limits by route family
 
@@ -339,15 +510,14 @@ func RequestBodyLimits() web.BodyLimits {
 
 and in the chain:
 
-```go
+```go fragment
 RequestBodyLimits().Middleware(),
 ```
 
 Prefixes match exactly or at a segment boundary, the same rule
 [stateless paths](#stateless-paths) use, so `/api` covers `/api/uploads` and
-does not cover `/apiary`. The path is cleaned before matching, so
-`/api/uploads/../../admin` is matched as `/admin` and keeps the default limit.
-When two prefixes both match, the longer one wins, so a general `/api` rule can
+does not cover `/apiary`. A path with dot segments or repeated slashes, such as
+`/api/uploads/../../admin`, gets the default limit. When two prefixes both match, the longer one wins, so a general `/api` rule can
 be narrowed by a specific `/api/uploads` one and map ordering never decides
 which applies.
 
@@ -361,14 +531,15 @@ is the framework's own answer — 413 with the `body_too_large` code, the same o
 supplies its own, because a caller migrating from that contract parses the error
 body it already knows:
 
-```go
+```go fragment
 Reject: func(response http.ResponseWriter, request *http.Request, limit int64) {
 	// answer in the contract this application replaces
 },
 ```
 
 `Validate` refuses a configuration that cannot mean what it says — a zero or
-negative limit, a prefix that does not start at the root — and `Middleware`
+negative limit, a prefix that does not start at the root, two prefixes that mean
+the same path such as `/api` and `/api/` — and `Middleware`
 panics on one rather than serving it, because a limit of zero rejects every
 request with a body and looks like an application bug from every angle except
 the line that caused it. `LimitFor(path)` answers what applies where, for an

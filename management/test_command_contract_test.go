@@ -70,7 +70,24 @@ func TestUnitTestArguments(t *testing.T) {
 		{
 			name: "only management separator removed",
 			args: []string{"--", "-args", "--", "fixture-value"},
-			want: []string{"test", "-args", "--", "fixture-value"},
+			want: []string{"test", "./...", "-args", "--", "fixture-value"},
+		},
+		{name: "a flag selects no packages", args: []string{"-v"}, want: []string{"test", "./...", "-v"}},
+		{name: "flags after the separator", args: []string{"--", "-count=1"}, want: []string{"test", "./...", "-count=1"}},
+		{
+			name: "the value of a flag is not a package",
+			args: []string{"-run", "TestBook", "-tags", "integration", "-v"},
+			want: []string{"test", "./...", "-run", "TestBook", "-tags", "integration", "-v"},
+		},
+		{
+			name: "a package after flags",
+			args: []string{"-race", "-run", "TestBook", "./apps/books"},
+			want: []string{"test", "-race", "-run", "TestBook", "./apps/books"},
+		},
+		{
+			name: "a package after a switch",
+			args: []string{"-v", "bookshelf/apps/books"},
+			want: []string{"test", "-v", "bookshelf/apps/books"},
 		},
 	}
 

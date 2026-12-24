@@ -24,9 +24,26 @@ type plainSessionStore struct {
 	stored  map[string]auth.StoredSession
 }
 
-func (store *plainSessionStore) SaveSession(_ context.Context, session auth.StoredSession) error {
+func (store *plainSessionStore) CreateSession(_ context.Context, session auth.StoredSession) error {
 	store.saved = append(store.saved, session)
 	store.stored[session.Key] = session
+	return nil
+}
+
+func (store *plainSessionStore) UpdateSession(ctx context.Context, session auth.StoredSession) error {
+	if _, ok := store.stored[session.Key]; !ok {
+		return auth.ErrSessionNotFound
+	}
+	return store.CreateSession(ctx, session)
+}
+
+func (store *plainSessionStore) ExtendSession(_ context.Context, key string, expiresAt time.Time) error {
+	session, ok := store.stored[key]
+	if !ok {
+		return auth.ErrSessionNotFound
+	}
+	session.ExpiresAt = expiresAt
+	store.stored[key] = session
 	return nil
 }
 

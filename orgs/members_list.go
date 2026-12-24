@@ -37,12 +37,14 @@ func (handlers *Handlers) membersRender(response http.ResponseWriter, request *h
 		return
 	}
 
-	owners := 0
+	// Which owners are active decides what the last-owner rule still allows.
+	active, err := activeOwners(request.Context(), handlers.store.db, organization.ID)
+	if err != nil {
+		respondUnavailable(response, request, "owner lookup failed", err)
+		return
+	}
 	var self *Member
 	for index := range members {
-		if members[index].Role == RoleOwner {
-			owners++
-		}
 		if members[index].UserID == user.ID {
 			self = &members[index]
 		}
@@ -60,6 +62,7 @@ func (handlers *Handlers) membersRender(response http.ResponseWriter, request *h
 	rows := make([]view.MemberRow, 0, len(members))
 	for _, member := range members {
 		target := membersRuleOf(organization, member)
+		owners := ownersFor(active, member.UserID, member.Role)
 		var actions []templ.Component
 		if options := membersRoleOptions(self.Role, target, owners); len(options) > 0 {
 			actions = append(actions, view.MemberRoleForm(view.MemberRoleFormData{
@@ -93,7 +96,7 @@ func (handlers *Handlers) membersRender(response http.ResponseWriter, request *h
 		components = append(components, view.FlashMessages([]view.Flash{{Level: view.FlashError, Message: message}}))
 	}
 	components = append(components, view.MemberTable(view.MemberTableData{Rows: rows}))
-	if CanLeave(selfRule, owners) == nil {
+	if CanLeave(selfRule, ownersFor(active, self.UserID, self.Role)) == nil {
 		components = append(components, view.ActionForm(view.ActionFormData{
 			Action:    base + "leave/",
 			CSRFToken: token,

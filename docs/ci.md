@@ -6,6 +6,7 @@ CI uses the same entry point locally and on GitHub:
 scripts/ci.sh format
 scripts/ci.sh dependencies
 scripts/ci.sh licenses
+scripts/ci.sh vulnerabilities
 scripts/ci.sh build
 scripts/ci.sh vet
 scripts/ci.sh race
@@ -31,6 +32,22 @@ The browser suite lives in its own module, `e2e/go.mod`, so chromedp stays out
 of the framework's `go.mod`. The dependency, build and vet gates check both
 modules.
 
+The vulnerability gate runs govulncheck v1.11.0 over the framework module and,
+with the `e2e` build tag, over the tests of the `e2e` module. It fails when the
+code of either one reaches a known vulnerability, in a dependency or in the
+standard library of the Go toolchain in use. A vulnerability in a required module
+that the code does not call is counted in the output and passes. The gate
+downloads the vulnerability database from vuln.go.dev, so it needs the network,
+and it can start to fail without a change to the repository: move to the Go
+release or module version that the report names.
+
+The tests of terminal behaviour drive a pseudo-terminal through `expect` and are
+skipped where `expect` is not installed. The Race job installs it before the
+tests, so that they run there.
+
+The format gate runs with the bash that macOS ships (3.2) as well as with newer
+ones.
+
 The license gate scans the framework module and the `e2e` module with go-licenses
 v1.6.0. First-party packages are excluded because this check governs
 third-party compatibility. Accepted third-party licenses are MIT, Apache-2.0,
@@ -39,11 +56,13 @@ BSD-2-Clause, and BSD-3-Clause; embedded HTMX and Alpine notices remain in
 
 Repository administrators must require these checks on `main`:
 
-- Static
-- Race
-- Generated project
-- PostgreSQL integration
-- Browser E2E
+| Required check | Gates it runs |
+| --- | --- |
+| Static | `format`, `dependencies`, `licenses`, `vulnerabilities`, `build`, `vet` |
+| Race | `race` |
+| Generated project | `generated`, `sqlite-integration` |
+| PostgreSQL integration | `integration` |
+| Browser E2E | `e2e` |
 
 Draft pull requests may remain intentionally red during TDD, but must be marked
 ready and pass every required check before merge.

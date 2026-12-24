@@ -59,6 +59,16 @@ func (store *Store) CreateInvitation(ctx context.Context, input NewInvitation) (
 	if !input.Role.Valid() {
 		return nil, "", fmt.Errorf("godjango orgs: invalid role %q", string(input.Role))
 	}
+	organizationID, ok := canonicalID(input.OrganizationID)
+	if !ok {
+		return nil, "", ErrNotFound
+	}
+	inviterID := input.InvitedByID
+	if inviterID != "" {
+		if inviterID, ok = canonicalID(inviterID); !ok {
+			return nil, "", ErrNotFound
+		}
+	}
 	token, err := invitationsNewToken()
 	if err != nil {
 		return nil, "", err
@@ -66,28 +76,33 @@ func (store *Store) CreateInvitation(ctx context.Context, input NewInvitation) (
 	now := input.Now.UTC()
 	invitation := &Invitation{
 		ID:             uuid.NewString(),
-		OrganizationID: input.OrganizationID,
+		OrganizationID: organizationID,
 		Email:          input.Email,
 		Role:           input.Role,
 		TokenHash:      invitationsHashToken(token),
 		CreatedAt:      now,
 		ExpiresAt:      now.Add(InvitationLifetime),
 	}
-	if input.InvitedByID != "" {
-		invitedBy := input.InvitedByID
-		invitation.InvitedByID = &invitedBy
+	if inviterID != "" {
+		invitation.InvitedByID = &inviterID
 	}
 	err = store.RunInTx(ctx, func(ctx context.Context, tx bun.IDB) error {
+		// The inviter's row comes before every other lock (lockUsers).
+		if inviterID != "" {
+			if err := lockUsers(ctx, tx, inviterID); err != nil {
+				return err
+			}
+		}
 		// Lock the organization row so two invitations for one email, made at
 		// the same moment, cannot both survive: the second waits here, then
-		// sees and revokes the first. SQLite has a single writer already. The
-		// organization row is the first lock of every write that hangs off it
-		// (S26b): an accept takes it FOR SHARE, which waits for this NO KEY
-		// UPDATE, so a create and an accept of the link it replaces take turns
-		// instead of racing on the invitation row. Under READ COMMITTED, which
-		// RunInTx sets (S3f), the reads below see what the previous holder of
-		// the lock committed.
-		lock := tx.NewSelect().Model((*Organization)(nil)).Column("id").Where("id = ?", input.OrganizationID)
+		// sees and revokes the first. SQLite has a single writer already. After
+		// the user rows, the organization row is the first lock of every write
+		// that hangs off it (S26b): an accept takes it FOR SHARE, which waits
+		// for this NO KEY UPDATE, so a create and an accept of the link it
+		// replaces take turns instead of racing on the invitation row. Under
+		// READ COMMITTED, which RunInTx sets (S3f), the reads below see what the
+		// previous holder of the lock committed.
+		lock := tx.NewSelect().Model((*Organization)(nil)).Column("id").Where("id = ?", organizationID)
 		if store.db.Dialect().Name() == dialect.PG {
 			lock = lock.For("NO KEY UPDATE")
 		}
@@ -100,7 +115,7 @@ func (store *Store) CreateInvitation(ctx context.Context, input NewInvitation) (
 		}
 		var live []Invitation
 		if err := tx.NewSelect().Model(&live).
-			Where("organization_id = ?", input.OrganizationID).
+			Where("organization_id = ?", organizationID).
 			Where(invitationsPendingCondition, now).
 			Scan(ctx); err != nil {
 			return err
@@ -133,6 +148,10 @@ func (store *Store) CreateInvitation(ctx context.Context, input NewInvitation) (
 // accepted, not revoked and not expired at now and whose inviter could still
 // issue them (S26a), newest first.
 func (store *Store) PendingInvitations(ctx context.Context, organizationID string, now time.Time) ([]PendingInvitation, error) {
+	organizationID, ok := canonicalID(organizationID)
+	if !ok {
+		return []PendingInvitation{}, nil
+	}
 	var candidates []Invitation
 	err := store.db.NewSelect().Model(&candidates).
 		Where("organization_id = ?", organizationID).
@@ -192,8 +211,9 @@ func (store *Store) PendingInvitations(ctx context.Context, organizationID strin
 // id: another organization's invitation, one already accepted, revoked or
 // expired, or an id that is not a UUID.
 func (store *Store) RevokeInvitation(ctx context.Context, organizationID, invitationID string, now time.Time) error {
-	parsed, err := uuid.Parse(invitationID)
-	if err != nil {
+	organizationID, organizationOK := canonicalID(organizationID)
+	invitationID, invitationOK := canonicalID(invitationID)
+	if !organizationOK || !invitationOK {
 		return ErrNotFound
 	}
 	// One conditional UPDATE, in RunInTx so that it runs at READ COMMITTED on
@@ -203,7 +223,7 @@ func (store *Store) RevokeInvitation(ctx context.Context, organizationID, invita
 	return store.RunInTx(ctx, func(ctx context.Context, tx bun.IDB) error {
 		result, err := tx.NewUpdate().Model((*Invitation)(nil)).
 			Set("revoked_at = ?", now.UTC()).
-			Where("id = ?", parsed.String()).
+			Where("id = ?", invitationID).
 			Where("organization_id = ?", organizationID).
 			Where(invitationsPendingCondition, now.UTC()).
 			Exec(ctx)
@@ -261,9 +281,10 @@ func invitationsDetail(ctx context.Context, idb bun.IDB, token string, now time.
 // invitation is still marked accepted and nothing else changes. It returns the
 // organization.
 //
-// Lock order (S26b): the organization row first (FOR SHARE on PostgreSQL),
-// then the invitation row, as DeleteOrganization and every members write do:
-// they lock the organization before anything that hangs off it. An accept
+// Lock order (S26b): the accepting user's row (FOR KEY SHARE on PostgreSQL),
+// then the organization row (FOR SHARE), then the invitation row. A delete of
+// the user takes them in that order, and DeleteOrganization and every members
+// write lock the organization before anything that hangs off it. An accept
 // racing the deletion of its organization therefore waits for it and finds the
 // organization gone (ErrNotFound), or finishes first and the delete waits for
 // it. The share lock conflicts with the FOR UPDATE a members write takes, so
@@ -276,12 +297,16 @@ func invitationsDetail(ctx context.Context, idb bun.IDB, token string, now time.
 // expired or no longer issuable. A failure after the claim rolls the claim
 // back with it.
 func (store *Store) AcceptInvitation(ctx context.Context, token, userID string, now time.Time) (*Organization, error) {
-	if !invitationsTokenShape(token) {
+	userID, ok := canonicalID(userID)
+	if !ok || !invitationsTokenShape(token) {
 		return nil, ErrNotFound
 	}
 	now = now.UTC()
 	var organization *Organization
 	err := store.RunInTx(ctx, func(ctx context.Context, tx bun.IDB) error {
+		if err := lockUsers(ctx, tx, userID); err != nil {
+			return err
+		}
 		// Which organization the token is for, read without a lock: the
 		// invitation row only gains its organization at creation.
 		var organizationID string
@@ -340,11 +365,13 @@ func (store *Store) AcceptInvitation(ctx context.Context, token, userID string, 
 
 // invitationsKeepIssuable returns the invitations of the organization whose
 // inviter could still issue them (S26a), in their order. An invitation is
-// issuable while its inviter is still a member of the organization, holds
-// orgs.invite_member and, for an owner invitation, is still an owner
-// (CanInviteWithRole, the rule that applied when it was created), and it is
-// not issuable when its inviter is unknown (invited_by_id NULL, which is what
-// deleting the inviter's user does). One query reads the inviters' roles.
+// issuable while its inviter has an active account, is still a member of the
+// organization, holds orgs.invite_member and, for an owner invitation, is still
+// an owner (CanInviteWithRole, the rule that applied when it was created), and
+// it is not issuable when its inviter is unknown (invited_by_id NULL, which is
+// what deleting the inviter's user does). A deactivated inviter who is active
+// again makes the invitation usable again while it has not expired. One query
+// reads the inviters' roles.
 func invitationsKeepIssuable(ctx context.Context, idb bun.IDB, organizationID string, invitations []Invitation) ([]Invitation, error) {
 	var inviterIDs []string
 	for _, invitation := range invitations {
@@ -358,10 +385,12 @@ func invitationsKeepIssuable(ctx context.Context, idb bun.IDB, organizationID st
 			UserID string `bun:"user_id"`
 			Role   Role   `bun:"role"`
 		}
-		if err := idb.NewSelect().TableExpr("orgs_memberships").
-			ColumnExpr("user_id, role").
-			Where("organization_id = ?", organizationID).
-			Where("user_id IN (?)", bun.In(inviterIDs)).
+		if err := idb.NewSelect().TableExpr("orgs_memberships AS m").
+			Join("JOIN auth_users AS u ON u.id = m.user_id").
+			ColumnExpr("m.user_id, m.role").
+			Where("m.organization_id = ?", organizationID).
+			Where("m.user_id IN (?)", bun.In(inviterIDs)).
+			Where("u.is_active = ?", true).
 			Scan(ctx, &rows); err != nil {
 			return nil, err
 		}

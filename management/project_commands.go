@@ -1,21 +1,22 @@
 package management
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/bon5co/godjango/auth"
 	"github.com/bon5co/godjango/database"
 	"github.com/bon5co/godjango/migrations"
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 )
+
+// migrationName is what migrations.Scaffolder accepts as a name.
+var migrationName = regexp.MustCompile(`^[0-9a-z][0-9a-z_-]*$`)
 
 type MigrationManager interface {
 	Apply(context.Context) ([]string, error)
@@ -83,13 +84,16 @@ func makeMigrationCommand(
 			}
 			selected, err := selectMigrationApp(root, workingDirectory, appName, options)
 			if err != nil {
-				return err
+				return usageError{err}
 			}
 			files, err := options.MigrationScaffolder.Create(
 				filepath.Join(root, "apps", selected, "migrations"),
 				args[0],
 			)
 			if err != nil {
+				if !migrationName.MatchString(args[0]) {
+					return usageError{err}
+				}
 				return runtimeFailure(err)
 			}
 			_, _ = fmt.Fprintf(
@@ -220,27 +224,28 @@ func createSuperuserCommand(ctx context.Context, services ProjectServices, strea
 			}
 			if username == "" && !noInput {
 				var err error
-				username, err = promptLine(streams, "Username: ")
+				username, err = promptLine(ctx, streams, "Username: ")
 				if err != nil {
 					return err
 				}
 			}
 			if username == "" {
-				return errors.New(
+				return usageError{errors.New(
 					"godjango createsuperuser: provide --username or GODJANGO_SUPERUSER_USERNAME",
-				)
+				)}
 			}
 			if email == "" {
 				email = os.Getenv("GODJANGO_SUPERUSER_EMAIL")
 			}
 			if email == "" && !noInput {
 				var err error
-				email, err = promptLine(streams, "Email address: ")
+				email, err = promptLine(ctx, streams, "Email address: ")
 				if err != nil {
 					return err
 				}
 			}
 			password, err := commandPassword(
+				ctx,
 				streams,
 				passwordStdin,
 				"GODJANGO_SUPERUSER_PASSWORD",
@@ -283,7 +288,7 @@ func changePasswordCommand(ctx context.Context, services ProjectServices, stream
 		Short: "Change a user's password",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			password, err := commandPassword(streams, passwordStdin, "GODJANGO_PASSWORD", false)
+			password, err := commandPassword(ctx, streams, passwordStdin, "GODJANGO_PASSWORD", false)
 			if err != nil {
 				return err
 			}
@@ -305,6 +310,7 @@ func changePasswordCommand(ctx context.Context, services ProjectServices, stream
 }
 
 func commandPassword(
+	ctx context.Context,
 	streams Streams,
 	fromStdin bool,
 	environmentName string,
@@ -313,56 +319,40 @@ func commandPassword(
 	if !fromStdin {
 		if password, exists := os.LookupEnv(environmentName); exists {
 			if password == "" {
-				return "", fmt.Errorf("godjango: %s must not be empty", environmentName)
+				return "", usageError{fmt.Errorf("godjango: %s must not be empty", environmentName)}
 			}
 			return password, nil
 		}
 		if noInput {
-			return "", fmt.Errorf(
+			return "", usageError{fmt.Errorf(
 				"godjango: provide a password with --password-stdin or %s",
 				environmentName,
-			)
+			)}
 		}
-		return promptPassword(streams)
+		return promptPassword(ctx, streams)
 	}
-	scanner := bufio.NewScanner(streams.In)
-	if !scanner.Scan() {
-		if err := scanner.Err(); err != nil {
-			return "", err
-		}
-		return "", errors.New("godjango: password input is empty")
+	password, err := scanLine(ctx, streams.In, "godjango: password input is empty")
+	if err != nil {
+		return "", err
 	}
-	password := strings.TrimSuffix(scanner.Text(), "\r")
 	if password == "" {
 		return "", errors.New("godjango: password must not be empty")
 	}
 	return password, nil
 }
 
-func promptLine(streams Streams, prompt string) (string, error) {
-	_, _ = fmt.Fprint(streams.Out, prompt)
-	scanner := bufio.NewScanner(streams.In)
-	if !scanner.Scan() {
-		if err := scanner.Err(); err != nil {
-			return "", err
-		}
-		return "", errors.New("godjango: interactive input ended")
-	}
-	return strings.TrimSpace(strings.TrimSuffix(scanner.Text(), "\r")), nil
-}
-
-func promptPassword(streams Streams) (string, error) {
-	input, ok := streams.In.(*os.File)
-	if !ok || !term.IsTerminal(int(input.Fd())) {
-		return "", errors.New(
+func promptPassword(ctx context.Context, streams Streams) (string, error) {
+	input, ok := terminalInput(streams.In)
+	if !ok {
+		return "", usageError{errors.New(
 			"godjango: secure password prompt requires a terminal; use --password-stdin or environment",
-		)
+		)}
 	}
-	first, err := readTerminalPassword(input, streams.Out, "Password: ")
+	first, err := readTerminalPassword(ctx, input, streams.Out, "Password: ")
 	if err != nil {
 		return "", err
 	}
-	second, err := readTerminalPassword(input, streams.Out, "Password (again): ")
+	second, err := readTerminalPassword(ctx, input, streams.Out, "Password (again): ")
 	if err != nil {
 		return "", err
 	}
@@ -375,22 +365,18 @@ func promptPassword(streams Streams) (string, error) {
 	return first, nil
 }
 
-func readTerminalPassword(input *os.File, output io.Writer, prompt string) (string, error) {
-	_, _ = fmt.Fprint(output, prompt)
-	password, err := term.ReadPassword(int(input.Fd()))
-	_, _ = fmt.Fprintln(output)
-	if err != nil {
-		return "", err
-	}
-	return string(password), nil
-}
-
 func runServerCommand(ctx context.Context, services ProjectServices, streams Streams) *cobra.Command {
 	return &cobra.Command{
 		Use:                "runserver [address]",
 		Short:              "Run the development server",
 		DisableFlagParsing: true,
 		RunE: func(_ *cobra.Command, args []string) error {
+			if done, err := runServerFlags(args, streams.Out); done {
+				if err != nil {
+					return usageError{err}
+				}
+				return nil
+			}
 			if services.RunServer == nil {
 				return runtimeFailure(errors.New("godjango runserver: runtime service is not configured"))
 			}
@@ -436,6 +422,8 @@ func withService[T any](
 	return run(service)
 }
 
+// runtimeFailure reports a built-in command that failed, with the status of an
+// *ExitError when err holds one.
 func runtimeFailure(err error) error {
 	if err == nil {
 		return nil
@@ -444,5 +432,5 @@ func runtimeFailure(err error) error {
 	if errors.As(err, &exitErr) {
 		return err
 	}
-	return &ExitError{Code: ExitFailure, Err: err}
+	return &ExitError{Code: ExitFailure, Err: builtinFailure{err}}
 }

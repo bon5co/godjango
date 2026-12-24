@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -40,6 +42,17 @@ func ExecuteGlobal(ctx context.Context, args []string, options GlobalOptions, st
 		}
 		_, _ = fmt.Fprintf(streams.Out, "godjango %s\n", version)
 		return ExitOK
+	}
+
+	// A flag of runserver is answered before anything is compiled for it.
+	if args[0] == "runserver" {
+		if done, err := runServerFlags(args[1:], streams.Out); done {
+			if err != nil {
+				_, _ = fmt.Fprintln(streams.Err, err)
+				return ExitUsage
+			}
+			return ExitOK
+		}
 	}
 
 	workingDirectory := options.WorkingDirectory
@@ -82,13 +95,35 @@ func ExecuteGlobal(ctx context.Context, args []string, options GlobalOptions, st
 			Database:         databaseName,
 			Orgs:             withOrgs,
 		}
+		// An interrupt cancels the scaffolder, which then removes what it made.
+		// SIGQUIT is one here: the programs go starts are not in the process
+		// group of this one, so ending only this one would leave them running.
+		caller := ctx
+		ctx, watch := watchInterrupts(ctx, streams.In, syscall.SIGQUIT)
+		defer watch.stop()
 		root, err := scaffolder.StartProject(ctx, workingDirectory, names[0])
-		if err != nil {
-			_, _ = fmt.Fprintln(streams.Err, err)
+		interrupted := watch.stop()
+		if err == nil {
+			_, _ = fmt.Fprintf(streams.Out, "Created project %s\n", root)
+		}
+		if interrupted != 0 {
+			return interrupted
+		}
+		if err == nil {
+			return ExitOK
+		}
+		_, _ = fmt.Fprintln(streams.Err, err)
+		var exitErr *ExitError
+		switch {
+		case errors.As(err, &exitErr):
+			return exitErr.Code
+		case !scaffoldIdentifier.MatchString(names[0]):
+			return ExitUsage
+		case errors.Is(caller.Err(), context.Canceled):
+			return ExitCanceled
+		default:
 			return ExitFailure
 		}
-		_, _ = fmt.Fprintf(streams.Out, "Created project %s\n", root)
-		return ExitOK
 	}
 
 	root, err := DiscoverProject(workingDirectory)
@@ -96,6 +131,7 @@ func ExecuteGlobal(ctx context.Context, args []string, options GlobalOptions, st
 		_, _ = fmt.Fprintln(streams.Err, err)
 		return ExitUsage
 	}
+	ctx, _ = withAttachment(ctx, args[0])
 	return executeManager(ctx, root, args, streams)
 }
 
@@ -112,7 +148,9 @@ func executeManager(ctx context.Context, root string, args []string, streams Str
 }
 
 // RunProjectProgram compiles a project-owned command through the Go build
-// cache, then runs it with attached streams and signal forwarding.
+// cache, then runs it with attached streams. When streams.In is a terminal the
+// compiler and the program share the process group of the caller; otherwise they
+// get their own, and signals are forwarded to it.
 func RunProjectProgram(
 	ctx context.Context,
 	root string,
@@ -121,7 +159,7 @@ func RunProjectProgram(
 	streams Streams,
 ) error {
 	streams = streams.withDefaults()
-	temporary, err := os.CreateTemp("", "godjango-manage-*")
+	temporary, err := os.CreateTemp("", programPattern(runtime.GOOS))
 	if err != nil {
 		return fmt.Errorf("godjango: create project executable: %w", err)
 	}
@@ -153,7 +191,8 @@ func RunProjectProgram(
 	build.Env = os.Environ()
 	build.Stdout = streams.Out
 	build.Stderr = streams.Err
-	if err := runAttached(ctx, build); err != nil {
+	// The compiler reads nothing, but it belongs where the program will run.
+	if err := runProgram(ctx, build, streams.In); err != nil {
 		return attachedCommandError(ctx, err)
 	}
 
@@ -167,6 +206,15 @@ func RunProjectProgram(
 		return attachedCommandError(ctx, err)
 	}
 	return nil
+}
+
+// programPattern names the temporary program. Windows runs only a file whose name
+// ends in .exe.
+func programPattern(goos string) string {
+	if goos == "windows" {
+		return "godjango-manage-*.exe"
+	}
+	return "godjango-manage-*"
 }
 
 func attachedCommandError(ctx context.Context, err error) error {

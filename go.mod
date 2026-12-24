@@ -1,6 +1,6 @@
 module github.com/bon5co/godjango
 
-go 1.26.5
+go 1.26.12
 
 require (
 	github.com/a-h/templ v0.3.1020
@@ -14,7 +14,7 @@ require (
 	github.com/uptrace/bun/dialect/pgdialect v1.3.0
 	github.com/uptrace/bun/dialect/sqlitedialect v1.3.0
 	golang.org/x/term v0.45.0
-	golang.org/x/text v0.40.0
+	golang.org/x/text v0.41.0
 	modernc.org/sqlite v1.60.0
 )
 

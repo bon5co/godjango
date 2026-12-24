@@ -19,6 +19,10 @@ const (
 	signupUsernameTaken     = "A user with that username already exists."
 	signupPasswordMismatch  = "The two password fields did not match."
 	signupPasswordMinLength = 8
+	// 254 characters is what RFC 5321 allows an address, and the limit of the
+	// invitation form.
+	signupEmailMaxLength = 254
+	signupEmailTooLong   = "Ensure this value has at most 254 characters."
 )
 
 // signupUsernamePattern is Django's UnicodeUsernameValidator: Python's \w is
@@ -60,6 +64,9 @@ func (handlers *AuthHandlers) signup(response http.ResponseWriter, request *http
 		form.AddError("username", signupInvalidUsername)
 	}
 	form.Email("email")
+	if utf8.RuneCountInString(values.email) > signupEmailMaxLength {
+		form.AddError("email", signupEmailTooLong)
+	}
 	form.MinLength("password1", signupPasswordMinLength)
 	password := form.Value("password1")
 	if password != "" && form.Value("password2") != "" && password != form.Value("password2") {
@@ -67,6 +74,12 @@ func (handlers *AuthHandlers) signup(response http.ResponseWriter, request *http
 	}
 	if !form.Valid() {
 		handlers.renderSignup(response, request, values, form.Errors())
+		return
+	}
+	// Without a session the new user could not be signed in, and the answer
+	// would be 500 for an account that exists. So none is made.
+	if SessionFromRequest(request) == nil {
+		serverError(response, request, "session_unavailable", errNoSession)
 		return
 	}
 	user, err := handlers.config.Backend.CreateUser(request.Context(), auth.CreateUserOptions{
@@ -80,15 +93,10 @@ func (handlers *AuthHandlers) signup(response http.ResponseWriter, request *http
 			handlers.renderSignup(response, request, values, form.Errors())
 			return
 		}
-		WriteError(response, request, http.StatusInternalServerError, "auth_unavailable")
+		serverError(response, request, "auth_unavailable", err)
 		return
 	}
-	if err := auth.Login(
-		SessionFromRequest(request),
-		user,
-		handlers.config.SessionSecret,
-	); err != nil {
-		WriteError(response, request, http.StatusInternalServerError, "session_unavailable")
+	if !handlers.signIn(response, request, user) {
 		return
 	}
 	target := values.next

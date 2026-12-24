@@ -77,7 +77,8 @@ func Postgres() Option { return func(c *config) { c.postgres = true } }
 func WithRoles(roles orgs.RolePermissions) Option { return func(c *config) { c.roles = roles } }
 
 // WithApps adds project apps after auth and orgs, for apps that implement
-// orgs.RouteProvider or web.RouteProvider.
+// orgs.RouteProvider or web.RouteProvider. Their migrations are applied with
+// those of auth and orgs.
 func WithApps(apps ...project.App) Option {
 	return func(c *config) { c.apps = append(c.apps, apps...) }
 }
@@ -125,9 +126,9 @@ func New(t testing.TB, options ...Option) *Env {
 	apps := append([]project.App{auth.App, orgs.App}, cfg.apps...)
 	var db *database.DB
 	if cfg.postgres {
-		db = testdb.Postgres(t, auth.App, orgs.App)
+		db = testdb.Postgres(t, apps...)
 	} else {
-		db = testdb.SQLite(t, auth.App, orgs.App)
+		db = testdb.SQLite(t, apps...)
 	}
 	store := auth.NewBunStore(db, auth.WithUserCreatedHook(orgs.PersonalOrganizationHook()))
 	manager := auth.NewManager(store, auth.NewPasswordHasher())
@@ -350,8 +351,10 @@ func (env *Env) Anonymous() *Client {
 		env.T.Fatal(err)
 	}
 	return &Client{env: env, http: &http.Client{
-		Jar:     jar,
-		Timeout: 30 * time.Second,
+		Jar: jar,
+		// Only to end a request that hangs: a loaded machine can take far
+		// longer than an idle one to answer a request that hashes a password.
+		Timeout: 3 * time.Minute,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -546,7 +549,11 @@ func (page *Page) LinkNamed(text string) (Link, bool) {
 type Form struct {
 	Action string
 	Method string
-	// Values holds every named input, hidden ones such as csrf_token included.
+	// Values is what a browser sends when the form is submitted as it is,
+	// hidden fields such as csrf_token included: the selected options of a
+	// select, the text of a textarea, a checkbox or radio button only when it
+	// is checked, the name and value of the first submit button, and nothing
+	// of a disabled control.
 	Values url.Values
 	// Fields lists the visible input names in order.
 	Fields []string
@@ -558,25 +565,7 @@ type Form struct {
 func (page *Page) Forms() []Form {
 	var forms []Form
 	for _, element := range page.Document().FindTag("form") {
-		form := Form{
-			Action: element.Attr("action"),
-			Method: strings.ToLower(element.Attr("method")),
-			Values: url.Values{},
-		}
-		for _, input := range element.FindTag("input") {
-			name := input.Attr("name")
-			if name == "" {
-				continue
-			}
-			form.Values.Set(name, input.Attr("value"))
-			if input.Attr("type") != "hidden" {
-				form.Fields = append(form.Fields, name)
-			}
-		}
-		if button := element.First("button"); button != nil {
-			form.Submit = button.Text()
-		}
-		forms = append(forms, form)
+		forms = append(forms, readForm(element))
 	}
 	return forms
 }

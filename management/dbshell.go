@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"strings"
 )
 
 func RunDatabaseShell(
@@ -35,21 +34,32 @@ func RunDatabaseShellForDriver(
 		args = args[1:]
 	}
 	program := "psql"
-	connection := dsn
+	var connection, password string
+	var err error
 	if driver == "sqlite" {
 		program = "sqlite3"
-		connection = strings.TrimPrefix(dsn, "sqlite:")
-		if strings.HasPrefix(connection, "///") {
-			connection = connection[2:]
-		}
+		connection, err = sqliteShellDatabase(dsn)
+	} else {
+		connection, password, err = psqlConnection(dsn)
+	}
+	if err != nil {
+		return fmt.Errorf("godjango dbshell: %w", err)
 	}
 	tool, err := exec.LookPath(program)
 	if err != nil {
 		return fmt.Errorf("godjango dbshell: install %s: %w", program, err)
 	}
-	commandArgs := append([]string{connection}, args...)
+	commandArgs := args
+	// An address that held nothing but a password leaves psql its defaults.
+	if connection != "" {
+		commandArgs = append([]string{connection}, args...)
+	}
 	command := exec.Command(tool, commandArgs...)
 	command.Env = os.Environ()
+	if password != "" {
+		// Arguments can be read by every user of the machine.
+		command.Env = append(command.Env, "PGPASSWORD="+password)
+	}
 	streams = streams.withDefaults()
 	command.Stdin = streams.In
 	command.Stdout = streams.Out

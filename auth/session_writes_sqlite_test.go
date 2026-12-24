@@ -21,14 +21,14 @@ func TestSessionWritesOnSQLite(t *testing.T) {
 	future := time.Now().Add(time.Hour)
 	past := time.Now().Add(-time.Hour)
 
-	if err := store.SaveSession(ctx, auth.StoredSession{Key: "", Data: []byte("x"), ExpiresAt: future}); err == nil ||
+	if err := store.CreateSession(ctx, auth.StoredSession{Key: "", Data: []byte("x"), ExpiresAt: future}); err == nil ||
 		err.Error() != "godjango auth: session key is required" {
 		t.Fatalf("save with an empty key = %v, want %q", err, "godjango auth: session key is required")
 	}
-	if err := store.SaveSession(ctx, auth.StoredSession{Key: "k", Data: []byte("one"), ExpiresAt: future}); err != nil {
+	if err := store.CreateSession(ctx, auth.StoredSession{Key: "k", Data: []byte("one"), ExpiresAt: future}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SaveSession(ctx, auth.StoredSession{Key: "k", Data: []byte("two"), ExpiresAt: future}); err != nil {
+	if err := store.UpdateSession(ctx, auth.StoredSession{Key: "k", Data: []byte("two"), ExpiresAt: future}); err != nil {
 		t.Fatalf("saving the same key twice must update it: %v", err)
 	}
 	got, err := store.StoredSession(ctx, "k")
@@ -36,10 +36,10 @@ func TestSessionWritesOnSQLite(t *testing.T) {
 		t.Fatalf("stored session after the update = %q err %v, want two", got.Data, err)
 	}
 
-	if err := store.SaveSession(ctx, auth.StoredSession{Key: "dead-1", Data: []byte("x"), ExpiresAt: past}); err != nil {
+	if err := store.CreateSession(ctx, auth.StoredSession{Key: "dead-1", Data: []byte("x"), ExpiresAt: past}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SaveSession(ctx, auth.StoredSession{Key: "dead-2", Data: []byte("x"), ExpiresAt: past}); err != nil {
+	if err := store.CreateSession(ctx, auth.StoredSession{Key: "dead-2", Data: []byte("x"), ExpiresAt: past}); err != nil {
 		t.Fatal(err)
 	}
 	deleted, err := store.DeleteExpiredSessions(ctx, time.Now())
@@ -59,7 +59,7 @@ func TestSessionWritesOnSQLite(t *testing.T) {
 	if err := store.DeleteSession(ctx, "k"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.DeleteSession(ctx, "k"); err != nil {
+	if err := store.DeleteSession(ctx, "k"); !errors.Is(err, auth.ErrSessionNotFound) {
 		t.Fatalf("deleting a session that is already gone: %v", err)
 	}
 	if _, err := store.StoredSession(ctx, "k"); !errors.Is(err, auth.ErrSessionNotFound) {
@@ -75,10 +75,10 @@ func TestSessionWritesInsideRunInTxFollowTheTransactionOnSQLite(t *testing.T) {
 	rollback := errors.New("roll it back")
 
 	err := store.RunInTx(ctx, func(ctx context.Context, tx *auth.BunStore) error {
-		if err := tx.SaveSession(ctx, auth.StoredSession{Key: "gone", Data: []byte("x"), ExpiresAt: future}); err != nil {
+		if err := tx.CreateSession(ctx, auth.StoredSession{Key: "gone", Data: []byte("x"), ExpiresAt: future}); err != nil {
 			return err
 		}
-		if err := tx.SaveSession(ctx, auth.StoredSession{Key: "dead", Data: []byte("x"), ExpiresAt: past}); err != nil {
+		if err := tx.CreateSession(ctx, auth.StoredSession{Key: "dead", Data: []byte("x"), ExpiresAt: past}); err != nil {
 			return err
 		}
 		if deleted, err := tx.DeleteExpiredSessions(ctx, time.Now()); err != nil || deleted != 1 {
@@ -94,10 +94,13 @@ func TestSessionWritesInsideRunInTxFollowTheTransactionOnSQLite(t *testing.T) {
 	}
 
 	err = store.RunInTx(ctx, func(ctx context.Context, tx *auth.BunStore) error {
-		if err := tx.SaveSession(ctx, auth.StoredSession{Key: "kept", Data: []byte("x"), ExpiresAt: future}); err != nil {
+		if err := tx.CreateSession(ctx, auth.StoredSession{Key: "kept", Data: []byte("x"), ExpiresAt: future}); err != nil {
 			return err
 		}
-		return tx.DeleteSession(ctx, "kept-not-there")
+		if err := tx.DeleteSession(ctx, "kept-not-there"); !errors.Is(err, auth.ErrSessionNotFound) {
+			t.Errorf("DeleteSession of a missing key inside the transaction = %v, want ErrSessionNotFound", err)
+		}
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)

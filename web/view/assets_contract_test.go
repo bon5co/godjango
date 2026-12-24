@@ -31,7 +31,7 @@ func TestEmbeddedAssetsArePinnedLocalAndImmutable(t *testing.T) {
 		if !strings.Contains(string(body), test.contains) {
 			t.Fatalf("%s does not contain %q", test.path, test.contains)
 		}
-		if got := response.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+		if got := response.Header().Get("Cache-Control"); got != "no-cache" {
 			t.Fatalf("%s Cache-Control = %q", test.path, got)
 		}
 		if response.Header().Get("ETag") == "" {

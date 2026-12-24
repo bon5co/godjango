@@ -47,8 +47,8 @@ func CanInviteWithRole(actor, role Role) error {
 }
 
 // CanChangeRole decides whether actor may set target's role to newRole, given
-// how many owners the organization has now. Setting a role a member already
-// has changes nothing and is allowed.
+// the number of owners the last-owner rule counts (MemberFacts.Owners). Setting
+// a role a member already has changes nothing and is allowed.
 func CanChangeRole(actor Role, target RuleMember, newRole Role, owners int) error {
 	if !newRole.Valid() {
 		return ErrInvalidRole

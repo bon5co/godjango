@@ -101,8 +101,8 @@ func migrationContract(t *testing.T, open openDB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(applied) != 1 || applied[0] != "20261220120000_orgs" {
-		t.Fatalf("applied %v, want [20261220120000_orgs]", applied)
+	if len(applied) != 2 || applied[0] != "20261220120000_orgs" || applied[1] != "20261223120000_orgs_keep_an_owner" {
+		t.Fatalf("applied %v, want [20261220120000_orgs 20261223120000_orgs_keep_an_owner]", applied)
 	}
 	for _, table := range append(append([]string{}, tables...), authTables...) {
 		if !tableExists(t, db, table) {
@@ -130,7 +130,7 @@ func migrationContract(t *testing.T, open openDB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rolledBack) != 1 || rolledBack[0] != "20261220120000_orgs" {
+	if len(rolledBack) != 2 || rolledBack[0] != "20261220120000_orgs" || rolledBack[1] != "20261223120000_orgs_keep_an_owner" {
 		t.Fatalf("rolled back %v", rolledBack)
 	}
 	for _, table := range tables {

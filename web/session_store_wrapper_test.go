@@ -38,15 +38,26 @@ func (r3f1Settings) Validate() error { return nil }
 // prefixes what it saves and strips the prefix on read, and counts its calls.
 type r3f1Sealing struct {
 	*auth.BunStore
-	saves, finds, deletes int
+	creates, updates, extends, finds, deletes int
 }
 
 var r3f1Prefix = []byte("sealed:")
 
-func (store *r3f1Sealing) SaveSession(ctx context.Context, session auth.StoredSession) error {
-	store.saves++
+func (store *r3f1Sealing) CreateSession(ctx context.Context, session auth.StoredSession) error {
+	store.creates++
 	session.Data = append(append([]byte(nil), r3f1Prefix...), session.Data...)
-	return store.BunStore.SaveSession(ctx, session)
+	return store.BunStore.CreateSession(ctx, session)
+}
+
+func (store *r3f1Sealing) UpdateSession(ctx context.Context, session auth.StoredSession) error {
+	store.updates++
+	session.Data = append(append([]byte(nil), r3f1Prefix...), session.Data...)
+	return store.BunStore.UpdateSession(ctx, session)
+}
+
+func (store *r3f1Sealing) ExtendSession(ctx context.Context, key string, expiresAt time.Time) error {
+	store.extends++
+	return store.BunStore.ExtendSession(ctx, key, expiresAt)
 }
 
 func (store *r3f1Sealing) StoredSession(ctx context.Context, key string) (auth.StoredSession, error) {
@@ -99,8 +110,8 @@ func TestR3F1SessionStoreCallsTheWritesOfAWrappedPersistentStore(t *testing.T) {
 	if err := store.CommitCtx(ctx, "k", []byte("secret"), time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if wrapped.saves != 1 {
-		t.Errorf("the wrapper's SaveSession was called %d times by SessionStore.CommitCtx, want 1: the write went around it", wrapped.saves)
+	if wrapped.creates != 1 {
+		t.Errorf("the wrapper's CreateSession was called %d times by SessionStore.CommitCtx, want 1: the write went around it", wrapped.creates)
 	}
 	var raw []byte
 	if err := db.Bun().NewRaw("SELECT data FROM auth_sessions WHERE session_key = 'k'").Scan(ctx, &raw); err != nil {
