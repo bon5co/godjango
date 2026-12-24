@@ -4,10 +4,8 @@ package management_test
 
 import (
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/bon5co/godjango/management"
@@ -61,20 +59,7 @@ import (
 `
 	root := turnProject(t, apps, turnCommands)
 
-	signal.Ignore(syscall.SIGXFSZ)
-	var before syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &before); err != nil {
-		t.Fatal(err)
-	}
-	limited := before
-	limited.Cur = 16 << 10
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limited); err != nil {
-		t.Fatal(err)
-	}
-	err := management.Scaffolder{}.StartApp(root, "books")
-	if restore := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &before); restore != nil {
-		t.Fatal(restore)
-	}
+	err := turnStartAppOnAFullDisk(t, root)
 	if err == nil {
 		t.Fatal("StartApp succeeded past the limit")
 	}

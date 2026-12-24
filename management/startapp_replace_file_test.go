@@ -3,7 +3,10 @@
 package management_test
 
 import (
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -159,25 +162,47 @@ func TestStartAppPutsTheFirstRegistryBackWhenTheSecondIsProtected(t *testing.T) 
 	}
 }
 
-// turnWithFileSizeLimit runs start while no file can grow past 16 KiB, as on a
-// full disk.
-func turnWithFileSizeLimit(t *testing.T, start func() error) error {
+// turnFullDiskRoot names the project that the test process started by
+// turnStartAppOnAFullDisk works on.
+const turnFullDiskRoot = "GODJANGO_TEST_FULL_DISK_ROOT"
+
+// turnStartAppOnAFullDisk calls StartApp for books while no file can grow past
+// 16 KiB, as on a full disk, and returns its error. The limit is that of a whole
+// process and go test writes files of its own in this one, so the call is made
+// in a second one.
+func turnStartAppOnAFullDisk(t *testing.T, root string) error {
 	t.Helper()
+	command := exec.Command(os.Args[0], "-test.run=^TestTurnFullDiskHelper$")
+	command.Env = append(os.Environ(), turnFullDiskRoot+"="+root)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the process with the limit: %v\n%s", err, output)
+	}
+	if message, failed := strings.CutPrefix(string(output), "failed: "); failed {
+		return errors.New(message)
+	}
+	return nil
+}
+
+// TestTurnFullDiskHelper is not a test: turnStartAppOnAFullDisk runs it.
+func TestTurnFullDiskHelper(t *testing.T) {
+	root := os.Getenv(turnFullDiskRoot)
+	if root == "" {
+		t.Skip("run by turnStartAppOnAFullDisk")
+	}
 	signal.Ignore(syscall.SIGXFSZ)
-	var before syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &before); err != nil {
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
 		t.Fatal(err)
 	}
-	limited := before
-	limited.Cur = 16 << 10
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limited); err != nil {
+	limit.Cur = 16 << 10
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
 		t.Fatal(err)
 	}
-	err := start()
-	if restore := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &before); restore != nil {
-		t.Fatal(restore)
+	if err := (management.Scaffolder{}).StartApp(root, "books"); err != nil {
+		fmt.Printf("failed: %v", err)
 	}
-	return err
+	os.Exit(0)
 }
 
 func TestStartAppPutsTheFirstRegistryBackWhenTheSecondWriteFails(t *testing.T) {
@@ -195,7 +220,7 @@ func TestStartAppPutsTheFirstRegistryBackWhenTheSecondWriteFails(t *testing.T) {
 			root := turnProject(t, turnApps, long)
 			prepare(root)
 			turnFailsAndLeaves(t, root, func() error {
-				return turnWithFileSizeLimit(t, func() error { return management.Scaffolder{}.StartApp(root, "books") })
+				return turnStartAppOnAFullDisk(t, root)
 			})
 		})
 	}
