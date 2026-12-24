@@ -514,6 +514,21 @@ total, err := db.NewSelect().Table("auth_users").Count(ctx) // total is an int64
 query := db.NewSelect().Table("auth_users").Limit(int64(pageSize)).Offset(int64(2 * pageSize))
 ```
 
+### A NUL byte in a string fails the query
+
+Bun used to drop a NUL byte from a string it writes into a query. Since 1.3.0
+the query fails, on PostgreSQL with a syntax error, so a handler that passes on
+what a caller sent answers 500 where it answered before. The framework's own
+pages and `web.NewForm` refuse such input. Check what you read yourself, from
+the query string, a form or a JSON body:
+
+```go
+if strings.IndexByte(title, 0) >= 0 {
+	web.WriteError(response, request, http.StatusUnprocessableEntity, "invalid_title")
+	return
+}
+```
+
 ## Organizations
 
 `godjango migrate` applies a new migration of `orgs`: the database refuses to

@@ -108,7 +108,7 @@ func Open(ctx context.Context, config Config) (*DB, error) {
 	}
 	bunDB := bun.NewDB(
 		stdlib.OpenDBFromPool(pool),
-		pgdialect.New(),
+		postgresDialect{pgdialect.New()},
 	)
 
 	pingCtx, cancel := context.WithTimeout(ctx, config.PingTimeout)
@@ -175,7 +175,7 @@ func openSQLite(ctx context.Context, config Config) (*DB, error) {
 		sqlDB.SetConnMaxIdleTime(config.ConnMaxIdleTime)
 		sqlDB.SetConnMaxLifetime(config.ConnMaxLifetime)
 	}
-	bunDB := bun.NewDB(sqlDB, sqlitedialect.New())
+	bunDB := bun.NewDB(sqlDB, sqliteDialect{sqlitedialect.New()})
 	pingCtx, cancel := context.WithTimeout(ctx, config.PingTimeout)
 	defer cancel()
 	if err := pingWhileBusy(pingCtx, bunDB); err != nil {
