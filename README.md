@@ -31,11 +31,17 @@ godjango createsuperuser --username root --email root@example.com
 godjango runserver
 ```
 
-Then open <http://127.0.0.1:8000/accounts/login/>. Anybody can create an account
-at `/accounts/signup/` until the project sets `DisableSignup` in
-`internal/project/site.go`. A SQLite project stores its
-data in `./db.sqlite` by default. Leave out `--db sqlite` to create a
-PostgreSQL project, which requires `DATABASE_URL`.
+Then open <http://127.0.0.1:8000/>. The project has a home page and the pages to
+sign in, sign up, change a password and reset one. The server does not start
+without `SESSION_SECRET`. Before the project goes public:
+
+- Anybody can create an account at `/accounts/signup/` until you set
+  `DisableSignup` in `internal/project/site.go`.
+- Password reset links are not sent until `SendReset` in the same file sends
+  them.
+
+A SQLite project stores its data in `./db.sqlite` by default. Leave out
+`--db sqlite` to create a PostgreSQL project, which requires `DATABASE_URL`.
 
 Add `--orgs` (`godjango startproject --db sqlite --orgs bookshelf`) for a
 project with organizations: every user gets a personal organization, and pages
@@ -44,6 +50,64 @@ live under `/o/{slug}/`. See [organizations](docs/organizations.md).
 `startproject` pins the framework version it was installed at, so install from
 a module path and version. A local `go build` reports `(devel)`, and
 `startproject` refuses it.
+
+## Your first app
+
+```bash
+godjango startapp books
+```
+
+This writes `apps/books` with `app.go`, `routes.go`, `models.go`, `commands.go`
+and `migrations/`, and adds the app to `internal/project/apps.go`. There is no
+`INSTALLED_APPS` to edit. A new app has no pages yet. Give it one in
+`apps/books/routes.go`:
+
+```go
+package books
+
+import (
+	"log/slog"
+	"net/http"
+
+	"github.com/bon5co/godjango/web/view"
+	"github.com/go-chi/chi/v5"
+)
+
+func (*App) Routes(router chi.Router) {
+	router.Get("/books/", list)
+}
+
+func list(response http.ResponseWriter, request *http.Request) {
+	err := view.Render(response, request, view.RenderOptions{
+		Title:   "Books",
+		Content: view.Page("Books", view.Paragraph("No books yet.")),
+	})
+	if err != nil {
+		slog.ErrorContext(request.Context(), "render the books page", "error", err)
+	}
+}
+```
+
+Restart `godjango runserver` and open <http://127.0.0.1:8000/books/>. For a table,
+`godjango makemigration create_books --app books` writes an empty pair of SQL
+files for you to fill in. See [migrations](docs/migrations.md) and
+[views](docs/views.md).
+
+## Coming from Django
+
+| Django | GoDjangGo |
+| --- | --- |
+| `django-admin startproject` | `godjango startproject` |
+| `manage.py startapp` | `godjango startapp`, which also registers the app |
+| `manage.py runserver`, `migrate`, `check`, `test`, `createsuperuser`, `changepassword`, `dbshell` | the same names after `godjango` |
+| `manage.py makemigrations` | `godjango makemigration`: you write the SQL, nothing is derived from models |
+| `manage.py showmigrations` | `godjango migrationstatus` |
+| `settings.py` | `internal/project/settings.go` and `site.go` |
+| `INSTALLED_APPS` | `internal/project/apps.go` |
+| `urls.py` of an app | `routes.go` |
+| templates | [templ](https://templ.guide) components |
+| `django.contrib.auth` | `auth`, with its pages under `/accounts/` |
+| `django.contrib.admin` | none |
 
 ## Project layout
 
@@ -59,6 +123,7 @@ A generated project contains:
   `TRUST_PROXY_HEADERS`.
 - `internal/project/site.go` describes the server to the framework: `cmd/server`
   hands it to `web.Main`.
+- `internal/project/services.go` opens the database for the management commands.
 - `internal/project/home.go` is the page at `/` of a project without
   organizations.
 - `internal/project/apps.go` and `commands.go` are the explicit app and
@@ -68,9 +133,9 @@ A generated project contains:
 ## Management commands
 
 ```bash
-godjango startapp library
+godjango startapp books
 godjango check
-godjango makemigration create_books --app library
+godjango makemigration create_books --app books
 godjango migrate
 godjango migrationstatus
 godjango createsuperuser
@@ -80,8 +145,11 @@ godjango runserver
 godjango test
 ```
 
+`godjango --help` lists them, and `godjango <command> --help` describes one;
+`test` and `dbshell` pass it on to `go test` and the shell of the database.
 `godjango test` runs exactly `go test ./...`, and adds `./...` to flags given
-without a package. It opens no database and enables no build tags. See [management CLI](docs/management-cli.md).
+without a package. It opens no database and enables no build tags. See
+[management CLI](docs/management-cli.md).
 
 ## Documentation
 

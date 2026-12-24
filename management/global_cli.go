@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -65,6 +66,10 @@ func ExecuteGlobal(ctx context.Context, args []string, options GlobalOptions, st
 		}
 	}
 	if args[0] == "startproject" {
+		if slices.ContainsFunc(args[1:], func(argument string) bool { return argument == "--help" || argument == "-h" }) {
+			_, _ = io.WriteString(streams.Out, startProjectHelp)
+			return ExitOK
+		}
 		databaseName := "postgres"
 		withOrgs := false
 		var names []string
@@ -272,6 +277,15 @@ func (streams Streams) withDefaults() Streams {
 }
 
 const startProjectUsage = "usage: godjango startproject [--db postgres|sqlite] [--orgs] <name>"
+
+const startProjectHelp = `Create a GoDjangGo project in a new directory
+
+` + startProjectUsage + `
+
+  --db postgres|sqlite  database the project uses (default postgres)
+  --orgs                add organizations: a personal organization per user,
+                        /o/{slug}/ pages, roles and invitations
+`
 
 const globalHelp = `GoDjangGo management utility
 
