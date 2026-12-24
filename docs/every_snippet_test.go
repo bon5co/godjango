@@ -230,6 +230,10 @@ var docSnippets = []docSnippet{
 	{"projects.md", "SecretKey   env.Secret", docDeclarations("", "errors", docEnv)},
 	{"projects.md", "type App struct{}", docDeclarations("")},
 
+	{"upgrading.md", "strings.IndexByte(title, 0)", func(_, block string) map[string]string {
+		return map[string]string{"p.go": "package p\n\n" + docImports("net/http", "strings", docWeb) +
+			"func snippet(response http.ResponseWriter, request *http.Request, title string) {\n" + block + "}\n"}
+	}},
 	{"upgrading.md", "web.NewAuthHandlers(", docStatements("",
 		"manager *auth.Manager, sessionSecret, resetSecret []byte, "+
 			"sendReset func(context.Context, web.ResetMessage) error",
