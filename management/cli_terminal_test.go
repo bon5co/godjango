@@ -246,12 +246,15 @@ run $env(CLI) dbshell
 want "sqlite> "
 send "select 6*7;\r"
 want "42"
+# At its prompt the shell lives through Ctrl-C. During a statement it would
+# count the interruption as an error of its own.
+want "sqlite> "
 send "\003"
 send "\r"
 send "select 'st' || 'ill here';\r"
 want "still here"
-send ".quit\r"
-finished 0
+send ".exit 3\r"
+finished 3
 `)
 		cliWantEcho(t, output, 1)
 	})
